@@ -20,6 +20,10 @@ allow_public = false            # Required for a non-loopback bind; only for net
 block_profile_rate = 0          # 1 records every blocking event; 0 disables block profiling
 mutex_profile_fraction = 0      # 1 records every mutex contention event; 0 disables mutex profiling
 
+[logging]
+level = "info"                  # debug | info | warn | error
+format = "auto"                 # auto | text | json; auto uses text on a terminal and JSON otherwise
+
 [plugins]
 directory = "./plugins"
 
@@ -206,6 +210,7 @@ Notes:
 - `debug.bind` enables Go's pprof handlers on a separate listener. Keep it on loopback and reach it through an SSH tunnel. The public server never serves `/debug/pprof/`.
 - `debug.allow_public` is only for network-isolated deployments. There is no authentication on the listener. With `debug.allow_public = true` on a reachable interface, `/debug/pprof/profile?seconds=3600` is an anonymous CPU-pinning DoS, and a heap dump from this server can contain provider API keys, caller audio buffers and transcripts. A non-loopback bind is rejected unless this flag is set.
 - `debug.block_profile_rate` and `debug.mutex_profile_fraction` enable the corresponding runtime profiles while the debug listener is active. Both default to `0` (off); set either to `1` to record every event while diagnosing contention.
+- `logging.level` filters records below the selected level. `logging.format = "auto"` keeps local terminal output human-readable and emits one JSON object per line when stderr is not a terminal, which is what container log collectors index; choose `text` or `json` to force either form. Session-scoped lines carry `session_id`; secrets remain identified by name, never logged by value.
 - `plugins.directory` is required for plugins and skills to load; omit it and discovery is skipped.
 - `plugins.config.<name>` is handed to that plugin at startup, so a plugin's credentials live in this file rather than in a dotenv beside its source. Quote a name containing a dot: `[plugins.config."weather.get"]`. Two keys are read by the server rather than passed through — `enabled` turns a plugin off without deleting it, and `timeout_ms` overrides the manifest's.
 - `display.*`, `github.*` and `codex.*` configure features that now ship as plugins — `display-projector`, `github` and `codex`. The server forwards each section to its plugin, so an existing deployment keeps working unchanged; an explicit `[plugins.config.<name>]` takes precedence when you move over. GitHub and Codex are separate plugins and are enabled independently, as the two sections always implied.

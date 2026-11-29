@@ -18,6 +18,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/streamcoreai/streamcore-server/internal/config"
+	applogging "github.com/streamcoreai/streamcore-server/internal/logging"
 	"github.com/streamcoreai/streamcore-server/internal/peer"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
 	"github.com/streamcoreai/streamcore-server/internal/rag"
@@ -27,10 +28,17 @@ import (
 )
 
 func main() {
+	// Install the auto handler before config loading so warnings emitted
+	// during Load join the same stream; it is replaced once the configured
+	// level and format are known.
+	applogging.Setup(config.LoggingConfig{Level: "info", Format: "auto"}, os.Stderr)
+
 	cfg, err := config.Load("")
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	applogging.Setup(cfg.Logging, os.Stderr)
+
 	debugSrv, err := startDebugServer(cfg.Debug)
 	if err != nil {
 		log.Fatalf("debug server: %v", err)
