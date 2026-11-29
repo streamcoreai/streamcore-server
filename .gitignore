@@ -27,6 +27,7 @@ __pycache__/
 *.pyc
 
 # Go build / test artifacts
+/dist/
 *.exe
 *.exe~
 *.dll
