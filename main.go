@@ -27,6 +27,13 @@ import (
 )
 
 func main() {
+	if versionRequested(os.Args[1:]) {
+		if err := printVersion(os.Stdout); err != nil {
+			log.Fatalf("version: %v", err)
+		}
+		return
+	}
+
 	cfg, err := config.Load("")
 	if err != nil {
 		log.Fatalf("config: %v", err)
