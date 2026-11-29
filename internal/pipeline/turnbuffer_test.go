@@ -245,6 +245,8 @@ func TestMergeWait(t *testing.T) {
 		// segments than between words.
 		{"mid-dictation separator", "my email is gary dot", turnMergeIncomplete},
 		{"phone number read in groups", "my number is five four one five", turnMergeIncomplete},
+		{"paused on a comma", "My date of birth,", turnMergeIncomplete},
+		{"dangling preposition", "Free changes through", turnMergeIncomplete},
 		{"punctuated number is finished", "It's five four one five.", base},
 		{"spelled letters", "it's g a r", turnMergeIncomplete},
 		{"digit run", "the number is 0 4 1 2", turnMergeIncomplete},
@@ -360,6 +362,31 @@ func TestTurnBufferSecondSentenceJoinsAfterSpentHold(t *testing.T) {
 	case ev := <-p.transcriptCh:
 		if ev.Text != "It's Harlow Properties. That's my landlord." {
 			t.Errorf("turn %q, want both sentences", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn never fired")
+	}
+}
+
+// A long line read in pieces that each end mid-phrase is not cut at
+// turnMergeMax: the caller is still giving the zip and card.
+func TestTurnBufferMidPhrasePassesMergeCap(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	parts := []string{"Zip,", "nine four one one zero,", "card ending two two zero eight,", "and the order is", "KE four four seven nine zero zero two."}
+	for i, part := range parts {
+		p.finalCh <- TranscriptEvent{Text: part, Final: true, TurnStart: time.Now()}
+		if i < len(parts)-1 {
+			select {
+			case ev := <-p.transcriptCh:
+				t.Fatalf("turn %q fired mid-phrase", ev.Text)
+			case <-time.After(800 * time.Millisecond):
+			}
+		}
+	}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "Zip, nine four one one zero, card ending two two zero eight, and the order is KE four four seven nine zero zero two." {
+			t.Errorf("turn %q", ev.Text)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("turn never fired")

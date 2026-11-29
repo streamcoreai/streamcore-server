@@ -113,10 +113,17 @@ func mergeWait(text string, base time.Duration) time.Duration {
 	if endsTerminal(text) {
 		return base
 	}
-	if endsIncomplete(text) || endsDictation(text) {
+	if endsIncomplete(text) || endsDictation(text) || endsComma(text) {
 		return turnMergeIncomplete
 	}
 	return base
+}
+
+// endsComma: Deepgram ends a final on a comma when the caller paused
+// mid-list ("My date of birth," / "is May ninth,"). Kept out of
+// endsIncomplete, which also feeds the misunderstanding check.
+func endsComma(text string) bool {
+	return strings.HasSuffix(strings.TrimSpace(text), ",")
 }
 
 // runTurnBuffer debounces final transcripts into whole turns. It waits a
@@ -196,9 +203,15 @@ func (p *Pipeline) runTurnBuffer() {
 				pending.OverAgentSpeech = pending.OverAgentSpeech || ev.OverAgentSpeech
 			}
 
-			// A caller still mid-thought gets a longer grace period.
-			wait := p.holdFrom(mergeWait(pending.Text, base), base, time.Now())
-			if elapsed := time.Since(turnBegan); elapsed+wait > turnMergeMax {
+			// A caller still mid-thought gets a longer grace period. Text that
+			// stops mid-phrase ("Zip nine four one one zero. Card ending two
+			// two zero eight,") is not cut at turnMergeMax either, only at
+			// turnMergeSpeakingMax: answering it is answering half a sentence.
+			hold := mergeWait(pending.Text, base)
+			wait := p.holdFrom(hold, base, time.Now())
+			elapsed := time.Since(turnBegan)
+			midPhrase := hold != base && elapsed+wait <= turnMergeSpeakingMax
+			if elapsed+wait > turnMergeMax && !midPhrase {
 				if remaining := turnMergeMax - elapsed; remaining > 0 {
 					wait = remaining
 				} else if p.callerStillTalking(time.Now()) && elapsed < turnMergeSpeakingMax {
