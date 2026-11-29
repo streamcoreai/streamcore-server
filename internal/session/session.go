@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"log"
+	"log/slog"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -20,6 +20,7 @@ import (
 
 type Session struct {
 	ID        string
+	logger    *slog.Logger
 	cfg       *config.Config
 	pluginMgr *plugin.Manager
 	ragClient rag.Client
@@ -59,6 +60,13 @@ type Session struct {
 	resourceID string
 }
 
+func (s *Session) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default().With("session_id", s.ID)
+}
+
 // SetResourceID binds an identity to the session once. Later calls are ignored
 // so a redial cannot hand an in-flight conversation to someone else.
 func (s *Session) SetResourceID(resourceID string) {
@@ -93,6 +101,7 @@ func NewSession(id string, cfg *config.Config, pluginMgr *plugin.Manager, ragCli
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		ID:        id,
+		logger:    slog.Default().With("session_id", id),
 		cfg:       cfg,
 		pluginMgr: pluginMgr,
 		ragClient: ragClient,
@@ -150,7 +159,7 @@ func (s *Session) AddPeer(peerID string, opts PeerOptions) (*peer.Peer, error) {
 		// exit path so a panicked call is reaped like any other ended one.
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[session:%s] panic in peer goroutine: %v\n%s", s.ID, r, debug.Stack())
+				s.log().Error("panic in peer goroutine", "panic", r, "stack", string(debug.Stack()))
 			}
 			p.Close()
 		}()
@@ -159,18 +168,18 @@ func (s *Session) AddPeer(peerID string, opts PeerOptions) (*peer.Peer, error) {
 
 		select {
 		case remoteTrack := <-p.RemoteTrackCh:
-			log.Printf("[session:%s] remote track ready, starting pipeline (resumed=%v)", s.ID, resumed)
+			s.log().Info("remote track ready, starting pipeline", "resumed", resumed)
 
 			conv, err := s.conversation()
 			if err != nil {
-				log.Printf("[session:%s] conversation state error: %v", s.ID, err)
+				s.log().Error("conversation state error", "error", err)
 				p.Close()
 				return
 			}
 
-			pl, err = pipeline.New(p.Context(), s.cfg, remoteTrack, p.LocalTrack(), p.SendEvent, s.pluginMgr, s.ragClient, opts, conv, resumed)
+			pl, err = pipeline.New(p.Context(), s.cfg, s.log(), remoteTrack, p.LocalTrack(), p.SendEvent, s.pluginMgr, s.ragClient, opts, conv, resumed)
 			if err != nil {
-				log.Printf("[session:%s] pipeline create error: %v", s.ID, err)
+				s.log().Error("pipeline create error", "error", err)
 				p.Close()
 				return
 			}
@@ -220,7 +229,7 @@ func (s *Session) removePeer(peerID string) {
 	if len(s.peers) == 0 {
 		s.idleSince = time.Now()
 	}
-	log.Printf("[session:%s] peer %s removed, %d peers remaining", s.ID, peerID, len(s.peers))
+	s.log().Info("peer removed", "peer_id", peerID, "peers_remaining", len(s.peers))
 }
 
 func (s *Session) PeerCount() int {
@@ -322,5 +331,5 @@ func (s *Session) Close() {
 	for _, p := range peers {
 		p.Close()
 	}
-	log.Printf("[session:%s] closed", s.ID)
+	s.log().Info("session closed")
 }

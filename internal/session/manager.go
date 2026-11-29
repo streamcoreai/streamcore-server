@@ -2,7 +2,7 @@ package session
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -23,6 +23,7 @@ const reapIntervalCap = 10 * time.Second
 
 type Manager struct {
 	cfg       *config.Config
+	logger    *slog.Logger
 	pluginMgr *plugin.Manager
 	ragClient rag.Client
 	mu        sync.RWMutex
@@ -36,11 +37,19 @@ type Manager struct {
 func NewManager(cfg *config.Config, pluginMgr *plugin.Manager, ragClient rag.Client) *Manager {
 	return &Manager{
 		cfg:       cfg,
+		logger:    slog.Default().With("component", "manager"),
 		pluginMgr: pluginMgr,
 		ragClient: ragClient,
 		sessions:  make(map[string]*Session),
 		resumable: make(map[string]*Session),
 	}
+}
+
+func (m *Manager) log() *slog.Logger {
+	if m.logger != nil {
+		return m.logger
+	}
+	return slog.Default().With("component", "manager")
 }
 
 // IssueResumeToken mints a fresh resume token for a session and indexes it,
@@ -59,7 +68,7 @@ func (m *Manager) IssueResumeToken(s *Session) string {
 	old, current, err := s.rotateResumeToken()
 	if err != nil {
 		// Without a token the call still works; it just cannot be resumed.
-		log.Printf("[manager] could not issue resume token for %s: %v", s.ID, err)
+		s.log().With("component", "manager").Error("could not issue resume token", "error", err)
 		return ""
 	}
 
@@ -110,13 +119,13 @@ func (m *Manager) GetOrCreate(sessionID string) *Session {
 	}
 
 	if max := m.cfg.Server.MaxSessions; max > 0 && len(m.sessions) >= max {
-		log.Printf("[manager] at session capacity (%d), refusing a new session", max)
+		m.log().Warn("at session capacity, refusing a new session", "max_sessions", max)
 		return nil
 	}
 
 	s := NewSession(sessionID, m.cfg, m.pluginMgr, m.ragClient)
 	m.sessions[sessionID] = s
-	log.Printf("[manager] created session %s", sessionID)
+	s.log().With("component", "manager").Info("created session")
 	return s
 }
 
@@ -133,7 +142,7 @@ func (m *Manager) Remove(sessionID string) {
 		s.Close()
 		delete(m.sessions, sessionID)
 		m.dropResumeTokenLocked(s)
-		log.Printf("[manager] removed session %s", sessionID)
+		s.log().With("component", "manager").Info("removed session")
 	}
 }
 
@@ -162,7 +171,7 @@ func (m *Manager) StartReaper(ctx context.Context) {
 		interval = reapIntervalCap
 	}
 
-	log.Printf("[manager] session reaper started (grace %s, sweep %s)", grace, interval)
+	m.log().Info("session reaper started", "grace_ms", grace.Milliseconds(), "sweep_interval_ms", interval.Milliseconds())
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -197,7 +206,7 @@ func (m *Manager) reap(now time.Time) {
 	// Closed outside the lock: teardown blocks on DTLS/ICE shutdown and must
 	// not stall a concurrent GetOrCreate.
 	for _, s := range expired {
-		log.Printf("[manager] reaping idle session %s", s.ID)
+		s.log().With("component", "manager").Info("reaping idle session")
 		s.Close()
 	}
 }
@@ -218,5 +227,5 @@ func (m *Manager) CloseAll() {
 		delete(m.sessions, id)
 	}
 	clear(m.resumable)
-	log.Println("[manager] all sessions closed")
+	m.log().Info("all sessions closed")
 }
