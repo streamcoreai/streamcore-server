@@ -3,7 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -38,6 +38,7 @@ type Pipeline struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	cfg    *config.Config
+	logger *slog.Logger
 
 	// Audio codec
 	decoder *audio.OpusDecoder
@@ -213,11 +214,23 @@ type Pipeline struct {
 	markerNext bool
 }
 
+// log returns the session-scoped logger tagged with the pipeline component
+// emitting the record. Tests often build a Pipeline literal directly, so nil
+// still means the process default rather than a panic.
+func (p *Pipeline) log(component string) *slog.Logger {
+	logger := p.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return logger.With("component", component)
+}
+
 // New creates a pipeline wired to the given WebRTC tracks.
 // Call Start() to launch the goroutine chain.
 func New(
 	ctx context.Context,
 	cfg *config.Config,
+	logger *slog.Logger,
 	remoteTrack *webrtc.TrackRemote,
 	localTrack *webrtc.TrackLocalStaticRTP,
 	sendEvent func(interface{}) error,
@@ -261,12 +274,19 @@ func New(
 
 	pCtx, cancel := context.WithCancel(ctx)
 
-	imgRecv := newImageReceiver()
+	if logger == nil {
+		logger = slog.Default()
+		if conv.SessionID != "" {
+			logger = logger.With("session_id", conv.SessionID)
+		}
+	}
+	imgRecv := newImageReceiver(logger)
 
 	p := &Pipeline{
 		ctx:           pCtx,
 		cancel:        cancel,
 		cfg:           cfg,
+		logger:        logger,
 		decoder:       dec,
 		encoder:       enc,
 		remoteTrack:   remoteTrack,
@@ -275,7 +295,7 @@ func New(
 		ttsClient:     ttsClient,
 		ragClient:     ragClient,
 		pluginMgr:     pluginMgr,
-		reflex:        newPartialReflex(pluginMgr),
+		reflex:        newPartialReflex(pluginMgr, logger),
 		imageRecv:     imgRecv,
 		vad:           vad.NewDefault(),
 		bargeInVAD:    vad.NewBargeIn(),
@@ -323,9 +343,9 @@ func New(
 		)
 		p.bargeInVAD.SetEchoReference(p.echoGuard)
 		p.vad.SetEchoReference(p.echoGuard)
-		log.Printf("[pipeline] echo guard on (mode %s, window %dms, gain %.2f, margin %.2f)",
-			cfg.Pipeline.EchoGuard, cfg.Pipeline.EchoGuardWindowMs,
-			cfg.Pipeline.EchoGuardGain, cfg.Pipeline.EchoGuardMargin)
+		p.log("pipeline").Info("echo guard on",
+			"mode", cfg.Pipeline.EchoGuard, "window_ms", cfg.Pipeline.EchoGuardWindowMs,
+			"gain", cfg.Pipeline.EchoGuardGain, "margin", cfg.Pipeline.EchoGuardMargin)
 	}
 
 	// Realtime mode wires its own tools and instructions when the
@@ -382,14 +402,14 @@ func New(
 
 				return p.runTool(callCtx, tool, args)
 			})
-			log.Printf("[pipeline] registered %d tools with LLM", len(defs))
+			p.log("pipeline").Info("registered tools with LLM", "count", len(defs))
 		}
 
 		// Append skill instructions to system prompt.
 		skillsPrompt := pluginMgr.SkillsPrompt()
 		if skillsPrompt != "" {
 			llmClient.AppendSystemPrompt(skillsPrompt)
-			log.Printf("[pipeline] injected %d of %d skills into system prompt", len(pluginMgr.PromptSkills()), len(pluginMgr.Skills()))
+			p.log("pipeline").Info("injected skills into system prompt", "prompt_skills", len(pluginMgr.PromptSkills()), "total_skills", len(pluginMgr.Skills()))
 		}
 	}
 
@@ -423,7 +443,7 @@ func New(
 // process — and every other live call — with it.
 func (p *Pipeline) recoverPanic(name string) {
 	if r := recover(); r != nil {
-		log.Printf("[pipeline] panic in %s: %v\n%s", name, r, debug.Stack())
+		p.log("pipeline").Error("panic in pipeline goroutine", "goroutine", name, "panic", r, "stack", string(debug.Stack()))
 		p.cancel()
 	}
 }
@@ -433,7 +453,7 @@ func (p *Pipeline) recoverPanic(name string) {
 // own work, never the call.
 func (p *Pipeline) recoverKeepAlive(name string) {
 	if r := recover(); r != nil {
-		log.Printf("[pipeline] panic in %s (call continues): %v\n%s", name, r, debug.Stack())
+		p.log("pipeline").Error("panic in best-effort goroutine; call continues", "goroutine", name, "panic", r, "stack", string(debug.Stack()))
 	}
 }
 
@@ -461,14 +481,14 @@ func (p *Pipeline) Start() {
 		go func() { defer wg.Done(); defer p.recoverPanic("runReader"); p.runReader() }()
 		go func() { defer wg.Done(); defer p.recoverPanic("runRealtime"); p.runRealtime() }()
 		go func() { defer wg.Done(); defer p.recoverPanic("runSender"); p.runSender() }()
-		log.Printf("[pipeline] started in realtime mode (%s) — reader, realtime, sender", p.cfg.Realtime.Provider)
+		p.log("pipeline").Info("pipeline started in realtime mode", "provider", p.cfg.Realtime.Provider, "goroutines", "reader,realtime,sender")
 	} else {
 		wg.Add(4)
 		go func() { defer wg.Done(); defer p.recoverPanic("runReader"); p.runReader() }()
 		go func() { defer wg.Done(); defer p.recoverPanic("runInbound"); p.runInbound() }()
 		go func() { defer wg.Done(); defer p.recoverPanic("runAgent"); p.runAgent() }()
 		go func() { defer wg.Done(); defer p.recoverPanic("runSender"); p.runSender() }()
-		log.Println("[pipeline] started — reader, inbound, agent, sender")
+		p.log("pipeline").Info("pipeline started", "goroutines", "reader,inbound,agent,sender")
 	}
 
 	// Send initial greeting if configured. A resumed call skips it: the caller
@@ -489,7 +509,7 @@ func (p *Pipeline) Start() {
 	// nothing else is using its connection. A greeting or reply still
 	// unwinding gets an error from its stream, which it already handles.
 	tts.Close(p.ttsClient)
-	log.Println("[pipeline] stopped")
+	p.log("pipeline").Info("pipeline stopped")
 }
 
 func (p *Pipeline) HandleDataChannelMessage(msg string) {

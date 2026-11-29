@@ -126,7 +126,7 @@ func TestReflexEmitsTheSameBytesAsAToolCall(t *testing.T) {
 
 func TestNoReflexWithoutAManifestThatAsked(t *testing.T) {
 	// Every deployment without a robot must be untouched by this.
-	if r := newPartialReflex(nil); r != nil {
+	if r := newPartialReflex(nil, nil); r != nil {
 		t.Error("no plugin manager should mean no reflex")
 	}
 	var nilReflex *partialReflex

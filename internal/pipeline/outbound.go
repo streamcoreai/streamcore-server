@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"log"
 	"time"
 
 	"github.com/pion/rtp"
@@ -94,7 +93,7 @@ func (p *Pipeline) encodeAndSend(frame PCMFrame) {
 
 	opusData, err := p.encoder.Encode(samples)
 	if err != nil {
-		log.Printf("[sender] encode error: %v", err)
+		p.log("sender").Error("encode error", "error", err)
 		return
 	}
 
@@ -117,13 +116,13 @@ func (p *Pipeline) encodeAndSend(frame PCMFrame) {
 
 	raw, err := pkt.Marshal()
 	if err != nil {
-		log.Printf("[sender] marshal error: %v", err)
+		p.log("sender").Error("marshal error", "error", err)
 		return
 	}
 
 	if _, err := p.localTrack.Write(raw); err != nil {
 		if p.ctx.Err() == nil {
-			log.Printf("[sender] write error: %v", err)
+			p.log("sender").Error("write error", "error", err)
 		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log"
 
 	"github.com/streamcoreai/streamcore-server/internal/llm"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
@@ -34,7 +33,7 @@ func (p *Pipeline) gateToolCall(tool plugin.Tool, args json.RawMessage) (json.Ra
 	if err != nil {
 		return nil, "", err
 	}
-	log.Printf("[tools] %s requires confirmation; challenged instead of executing", tool.Name())
+	p.log("tools").Info("tool requires confirmation; challenged instead of executing", "tool", tool.Name())
 	return clean, string(encoded), nil
 }
 
@@ -65,8 +64,8 @@ func (p *Pipeline) runTool(ctx context.Context, tool plugin.Tool, args json.RawM
 		// device is already doing this; sending it again would read as a second
 		// command and restart the motion in progress.
 		if p.reflexAlreadySent(emission) {
-			log.Printf("[tools] %s already sent from a partial; not repeating %s",
-				tool.Name(), emission.Topic)
+			p.log("tools").Info("tool emission already sent from a partial; not repeating",
+				"tool", tool.Name(), "topic", emission.Topic)
 			continue
 		}
 		if err := p.emit(emission); err != nil {
@@ -100,7 +99,7 @@ func (p *Pipeline) emit(emission plugin.Emission) error {
 	}); err != nil {
 		return fmt.Errorf("send %s: %w", emission.Topic, err)
 	}
-	log.Printf("[tools] emitted %s %s", emission.Topic, payload)
+	p.log("tools").Info("tool emission sent", "topic", emission.Topic, "payload", string(payload))
 	return nil
 }
 
@@ -150,7 +149,7 @@ func (p *Pipeline) Capture(_ context.Context, capability string) (json.RawMessag
 const CameraFrameCapability = "camera_frame"
 
 func (p *Pipeline) captureCameraFrame() (json.RawMessage, error) {
-	log.Printf("[vision] requesting a frame from the client")
+	p.log("vision").Info("requesting a frame from the client")
 
 	res, err := p.imageRecv.requestAndWait(p.sendEvent)
 	if err != nil {
@@ -161,7 +160,7 @@ func (p *Pipeline) captureCameraFrame() (json.RawMessage, error) {
 	if res.Mime != "" {
 		captured["image_mime"] = res.Mime
 	}
-	log.Printf("[vision] captured %d bytes of base64", len(res.Base64))
+	p.log("vision").Info("captured frame", "base64_len", len(res.Base64))
 
 	return json.Marshal(captured)
 }

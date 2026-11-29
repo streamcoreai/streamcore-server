@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -213,8 +212,8 @@ func (p *Pipeline) runTurnBuffer() {
 				continue
 			}
 			if pending != nil {
-				log.Printf("[turn-buffer] turn complete after %dms: %q",
-					time.Since(turnBegan).Milliseconds(), pending.Text)
+				p.log("turn-buffer").Info("turn complete",
+					"elapsed_ms", time.Since(turnBegan).Milliseconds(), "text", pending.Text)
 			}
 			flush()
 		}

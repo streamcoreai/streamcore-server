@@ -3,7 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +33,7 @@ type dcRequestImage struct {
 }
 
 type imageReceiver struct {
+	logger   *slog.Logger
 	mu       sync.Mutex
 	pending  map[string]*imageAssembly
 	resultCh chan imageResult
@@ -52,11 +53,22 @@ type imageResult struct {
 	Err    error
 }
 
-func newImageReceiver() *imageReceiver {
+func newImageReceiver(logger *slog.Logger) *imageReceiver {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &imageReceiver{
+		logger:   logger,
 		pending:  make(map[string]*imageAssembly),
 		resultCh: make(chan imageResult, 1),
 	}
+}
+
+func (r *imageReceiver) log() *slog.Logger {
+	if r.logger != nil {
+		return r.logger.With("component", "vision")
+	}
+	return slog.Default().With("component", "vision")
 }
 
 // handleMessage processes a single data-channel JSON message. Returns true
@@ -78,7 +90,7 @@ func (r *imageReceiver) handleMessage(raw string) bool {
 	case "image_start":
 		var msg dcImageStart
 		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			log.Printf("[vision] bad image_start: %v", err)
+			r.log().Warn("bad image_start", "error", err)
 			return true
 		}
 		r.mu.Lock()
@@ -90,13 +102,13 @@ func (r *imageReceiver) handleMessage(raw string) bool {
 			started:   time.Now(),
 		}
 		r.mu.Unlock()
-		log.Printf("[vision] image_start id=%s total_size=%d mime=%s", msg.ID, msg.TotalSize, msg.Mime)
+		r.log().Info("image_start", "image_id", msg.ID, "total_size", msg.TotalSize, "mime", msg.Mime)
 		return true
 
 	case "image_chunk":
 		var msg dcImageChunk
 		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			log.Printf("[vision] bad image_chunk: %v", err)
+			r.log().Warn("bad image_chunk", "error", err)
 			return true
 		}
 		r.mu.Lock()
@@ -106,14 +118,14 @@ func (r *imageReceiver) handleMessage(raw string) bool {
 		}
 		r.mu.Unlock()
 		if !ok {
-			log.Printf("[vision] image_chunk for unknown id=%s", msg.ID)
+			r.log().Warn("image_chunk for unknown id", "image_id", msg.ID)
 		}
 		return true
 
 	case "image_end":
 		var msg dcImageEnd
 		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
-			log.Printf("[vision] bad image_end: %v", err)
+			r.log().Warn("bad image_end", "error", err)
 			return true
 		}
 		r.mu.Lock()
@@ -122,7 +134,7 @@ func (r *imageReceiver) handleMessage(raw string) bool {
 		r.mu.Unlock()
 
 		if !ok {
-			log.Printf("[vision] image_end for unknown id=%s", msg.ID)
+			r.log().Warn("image_end for unknown id", "image_id", msg.ID)
 			return true
 		}
 
@@ -136,8 +148,8 @@ func (r *imageReceiver) handleMessage(raw string) bool {
 			b.WriteString(chunk)
 		}
 
-		log.Printf("[vision] image complete id=%s chunks=%d base64_len=%d elapsed=%v",
-			msg.ID, len(asm.chunks), b.Len(), time.Since(asm.started).Round(time.Millisecond))
+		r.log().Info("image complete",
+			"image_id", msg.ID, "chunks", len(asm.chunks), "base64_len", b.Len(), "elapsed_ms", time.Since(asm.started).Round(time.Millisecond).Milliseconds())
 		r.deliver(imageResult{Base64: b.String(), Mime: asm.mime})
 		return true
 
@@ -172,13 +184,13 @@ func (r *imageReceiver) requestAndWait(sendEvent func(interface{}) error) (image
 		if err := sendEvent(dcRequestImage{Type: "request_image"}); err != nil {
 			return imageResult{}, fmt.Errorf("send request_image: %w", err)
 		}
-		log.Printf("[vision] sent request_image to client (attempt %d/%d)", attempt, maxRetries)
+		r.log().Info("sent request_image to client", "attempt", attempt, "max_attempts", maxRetries)
 
 		select {
 		case res := <-r.resultCh:
 			return res, res.Err
 		case <-time.After(retryInterval):
-			log.Printf("[vision] no image response after %v, retrying...", retryInterval)
+			r.log().Warn("no image response; retrying", "waited_ms", retryInterval.Milliseconds())
 		}
 	}
 

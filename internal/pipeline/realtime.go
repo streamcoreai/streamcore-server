@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -48,7 +47,7 @@ func (p *Pipeline) runRealtime() {
 
 	client, err := realtime.NewClient(p.ctx, p.cfg, opts, p.realtimeHandlers())
 	if err != nil {
-		log.Printf("[realtime] start error: %v", err)
+		p.log("realtime").Error("start error", "error", err)
 		p.cancel()
 		return
 	}
@@ -77,7 +76,7 @@ func (p *Pipeline) runRealtime() {
 			sendBuf = data[:0]
 			if err := client.SendAudio(data); err != nil {
 				if p.ctx.Err() == nil {
-					log.Printf("[realtime] send error: %v", err)
+					p.log("realtime").Error("send error", "error", err)
 				}
 				return
 			}
@@ -109,7 +108,7 @@ func (p *Pipeline) realtimeTools() []realtime.ToolDefinition {
 	}
 
 	if len(defs) > 0 {
-		log.Printf("[realtime] registered %d tools", len(defs))
+		p.log("realtime").Info("registered tools", "count", len(defs))
 	}
 	return defs
 }
@@ -126,7 +125,7 @@ func (p *Pipeline) realtimeInstructionsSuffix() string {
 	if skills == "" {
 		return ""
 	}
-	log.Printf("[realtime] injected %d of %d skills into system prompt", len(p.pluginMgr.PromptSkills()), len(p.pluginMgr.Skills()))
+	p.log("realtime").Info("injected skills into system prompt", "prompt_skills", len(p.pluginMgr.PromptSkills()), "total_skills", len(p.pluginMgr.Skills()))
 	return skills
 }
 
@@ -165,7 +164,7 @@ func (p *Pipeline) realtimeHandlers() realtime.Handlers {
 				return
 			}
 			p.sendEvent(transcriptMsg{Type: "transcript", Text: text, Final: true})
-			log.Printf("[realtime] user: %s", text)
+			p.log("realtime").Info("user transcript", "text", text)
 			if p.transcriptLog != nil {
 				p.transcriptLog.Add("user", text)
 			}
@@ -196,7 +195,7 @@ func (p *Pipeline) realtimeHandlers() realtime.Handlers {
 			p.drainOutbound()
 			p.realtimeSpeechStoppedAt.Store(0)
 			if wasSpeaking {
-				log.Println("[realtime] barge-in — dropping queued audio")
+				p.log("realtime").Info("barge-in — dropping queued audio")
 			}
 			p.sendEvent(stateMsg{Type: "state", State: "listening"})
 		},
@@ -210,7 +209,7 @@ func (p *Pipeline) realtimeHandlers() realtime.Handlers {
 			gen := p.realtimeCurrentGen.Load()
 			response, _ := p.lastAgentText.Load().(string)
 			if txt, _ := p.lastAgentText.Load().(string); txt != "" {
-				log.Printf("[realtime] agent: %s", txt)
+				p.log("realtime").Info("agent transcript", "text", txt)
 				if p.transcriptLog != nil {
 					p.transcriptLog.Add("assistant", txt)
 				}
@@ -305,7 +304,7 @@ func (p *Pipeline) handleRealtimeToolCall(ctx context.Context, name string, args
 	// instead would need its own rate limiting, since push() never blocks.
 	// A speech-to-speech model covers the same gap conversationally.
 	if tool.ThinkingSound() {
-		log.Printf("[realtime] tool %q requests a thinking sound; not supported in realtime mode", name)
+		p.log("realtime").Warn("tool requests a thinking sound; not supported in realtime mode", "tool", name)
 	}
 
 	gated, challenge, err := p.gateToolCall(tool, args)
@@ -334,7 +333,7 @@ func (p *Pipeline) realtimeRAGSearch(ctx context.Context, args json.RawMessage) 
 
 	chunks, err := p.ragClient.Search(ctx, params.Query, 0)
 	if err != nil {
-		log.Printf("[realtime] RAG search error: %v", err)
+		p.log("realtime").Warn("RAG search error", "error", err)
 		return "The knowledge base is unavailable right now.", nil
 	}
 	if len(chunks) == 0 {
@@ -360,8 +359,8 @@ func (p *Pipeline) greetRealtimeWhenReady(text string) {
 		return
 	}
 
-	log.Printf("[realtime] greeting: %s", text)
+	p.log("realtime").Info("greeting", "text", text)
 	if err := client.Speak(text); err != nil {
-		log.Printf("[realtime] greeting failed: %v", err)
+		p.log("realtime").Error("greeting failed", "error", err)
 	}
 }
