@@ -37,6 +37,10 @@ const (
 	// caller to count as still talking. The VAD refreshes the stamp every
 	// frame while it hears speech, so this only needs to span a frame or two.
 	callerTalking = 100 * time.Millisecond
+	// partialFresh is how long a partial keeps a turn held. Deepgram sends
+	// one at least every second while words are coming; a partial that never
+	// got its final stops holding after this.
+	partialFresh = 1500 * time.Millisecond
 )
 
 // holdFrom turns a merge wait into how long to hold from now. A
@@ -79,10 +83,16 @@ func vadMissHoldFor(cfg *config.Config) time.Duration {
 }
 
 // callerStillTalking reports whether the VAD heard the caller in the last
-// frame or two.
+// frame or two, or the STT is partway through words it has not finalised.
+// The second matters for a caller reading a number in groups: on the MIVAS
+// runs the VAD often had nothing between groups while Deepgram was already
+// transcribing the next one, and each group became its own turn.
 func (p *Pipeline) callerStillTalking(now time.Time) bool {
-	at := p.callerVoiceAt.Load()
-	return at != 0 && now.Sub(time.Unix(0, at)) < callerTalking
+	if at := p.callerVoiceAt.Load(); at != 0 && now.Sub(time.Unix(0, at)) < callerTalking {
+		return true
+	}
+	at := p.callerPartialAt.Load()
+	return at != 0 && now.Sub(time.Unix(0, at)) < partialFresh
 }
 
 // mergeWait returns how long to hold a pending turn before answering it.
@@ -116,7 +126,7 @@ func mergeWait(text string, base time.Duration) time.Duration {
 func (p *Pipeline) runTurnBuffer() {
 	base := time.Duration(p.cfg.Pipeline.TurnMergeMs) * time.Millisecond
 	if base <= 0 {
-		base = 350 * time.Millisecond
+		base = 700 * time.Millisecond
 	}
 
 	var (

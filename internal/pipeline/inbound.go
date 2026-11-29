@@ -102,6 +102,7 @@ func (p *Pipeline) runInbound() {
 			// finished and the talking-over question can no longer be asked.
 			ev.OverAgentSpeech = p.agentSpeechRecent()
 			hasPartialText.Store(false)
+			p.callerPartialAt.Store(0)
 			latestPartial.Store("text", "")
 			lastFinal.Store(bargeInFinal{text: strings.ToLower(strings.TrimSpace(result.Text)), at: time.Now()})
 			// The utterance is over, so a tool that fired on it may fire again
@@ -123,6 +124,7 @@ func (p *Pipeline) runInbound() {
 				// Require at least 2 non-whitespace characters to count as real
 				// speech. Single-char noise artifacts ("uh", "m") are ignored.
 				hasPartialText.Store(true)
+				p.callerPartialAt.Store(time.Now().UnixNano())
 			}
 			// Before the turn buffer, before the model. A manifest that
 			// declared on_partial gets its packet out now; everything else

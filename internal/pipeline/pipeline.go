@@ -126,6 +126,10 @@ type Pipeline struct {
 	// frame. A final is stamped with it so turn timing can count provider
 	// endpointing, which happens before any STT event exists to time.
 	callerVoiceAt atomic.Int64
+	// callerPartialAt is when the STT last sent a partial with real words,
+	// zero once a final closes it. The turn buffer reads it as the caller
+	// still talking when the VAD has nothing.
+	callerPartialAt atomic.Int64
 	// turnCommittedAt is when the latest turn left the turn buffer. Caller
 	// speech after it means the reply being prepared answers a sentence the
 	// caller had not finished.

@@ -87,7 +87,7 @@ debug = false           # Emit timing events over the DataChannel and log a per-
 user_speech_quiet_ms = 600   # Quiet period after the caller stops before the agent speaks
 background_speech_db = 10    # Speech this many dB below the caller's usual level is someone else in the
                              # room: not answered, and not the caller still talking. 0 turns it off. Deepgram only
-turn_merge_ms = 350          # Caller silence, from their last voiced frame, before a turn is answered.
+turn_merge_ms = 700          # Caller silence, from their last voiced frame, before a turn is answered.
                              # Never answers while the caller is talking again. Raise if the agent
                              # answers callers halfway through a sentence; lower if replies feel slow
 # rag_prefetch = false                    # Start retrieval during the merge window instead of after it

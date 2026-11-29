@@ -660,8 +660,11 @@ func Load(path string) (*Config, error) {
 	if cfg.Pipeline.UserSpeechQuietMs == 0 {
 		cfg.Pipeline.UserSpeechQuietMs = 600
 	}
+	// 350 answered the first sentence of "It's Harlow Properties. That's the
+	// landlord." on its own: the pause between two sentences is longer than
+	// that, so every one became its own turn.
 	if cfg.Pipeline.TurnMergeMs == 0 {
-		cfg.Pipeline.TurnMergeMs = 350
+		cfg.Pipeline.TurnMergeMs = 700
 	}
 
 	// Echo-reference tuning. Only consulted for sessions the guard is on for.

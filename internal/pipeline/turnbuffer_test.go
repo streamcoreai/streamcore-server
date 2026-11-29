@@ -306,3 +306,41 @@ func TestToolWaitsForContinuation(t *testing.T) {
 		t.Fatal("tool ran for a turn the caller was still finishing")
 	}
 }
+
+// A caller reading a number in groups: the VAD saw nothing between groups,
+// but Deepgram was already sending partials for the next one. The turn waits
+// for that group's final instead of answering "two one two".
+func TestTurnBufferHoldsWhilePartialsArrive(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.finalCh <- TranscriptEvent{Text: "My mobile is two one two dash five five five", Final: true, TurnStart: time.Now()}
+	time.Sleep(100 * time.Millisecond)
+	p.callerPartialAt.Store(time.Now().UnixNano())
+	select {
+	case ev := <-p.transcriptCh:
+		t.Fatalf("turn %q fired while the STT had words in progress", ev.Text)
+	case <-time.After(1200 * time.Millisecond):
+	}
+
+	p.callerPartialAt.Store(0) // the final below closes the partial
+	p.finalCh <- TranscriptEvent{Text: "dash zero one seven.", Final: true, TurnStart: time.Now()}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "My mobile is two one two dash five five five dash zero one seven." {
+			t.Errorf("merged turn %q", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("merged turn never fired")
+	}
+}
+
+// A partial that never got its final stops holding the turn.
+func TestTurnBufferStalePartialDoesNotHold(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.callerPartialAt.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	p.finalCh <- TranscriptEvent{Text: "That's all, thanks.", Final: true, TurnStart: time.Now()}
+	select {
+	case <-p.transcriptCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("a stale partial held the turn")
+	}
+}
