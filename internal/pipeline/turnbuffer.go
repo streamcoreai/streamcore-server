@@ -41,12 +41,18 @@ const (
 	// one at least every second while words are coming; a partial that never
 	// got its final stops holding after this.
 	partialFresh = 1500 * time.Millisecond
+	// finalSettle is the least a complete-looking turn waits after its final.
+	// The final lands about 800ms after the caller's last voiced frame, which
+	// had already used up the whole wait, while a caller with a second
+	// sentence starts it after about half a second. With no hold at all the
+	// VAD and the STT had not yet registered that sentence, and the first one
+	// was answered on its own.
+	finalSettle = 300 * time.Millisecond
 )
 
 // holdFrom turns a merge wait into how long to hold from now. A
 // complete-looking turn's wait is caller silence, counted from their last
-// voiced frame: provider endpointing has usually spent more than the whole
-// wait before the final arrives, so the turn goes straight through. An
+// voiced frame, and never less than finalSettle from the final. An
 // incomplete-looking turn keeps the full wait from the final, as it always had.
 func (p *Pipeline) holdFrom(wait, base time.Duration, now time.Time) time.Duration {
 	if wait != base {
@@ -60,7 +66,7 @@ func (p *Pipeline) holdFrom(wait, base time.Duration, now time.Time) time.Durati
 	if since > callerVoiceFresh {
 		return wait + p.vadMissHold
 	}
-	return max(wait-since, 0)
+	return max(wait-since, finalSettle)
 }
 
 // legacyEndpointing is the Deepgram endpointing the turn buffer's numbers were

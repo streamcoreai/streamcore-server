@@ -119,13 +119,13 @@ func TestHoldFrom(t *testing.T) {
 	}
 
 	p.callerVoiceAt.Store(now.Add(-800 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, now); got != 0 {
-		t.Errorf("caller quiet 800ms already: hold %v, want 0", got)
+	if got := p.holdFrom(base, base, now); got != finalSettle {
+		t.Errorf("caller quiet 800ms already: hold %v, want the %v settle", got, finalSettle)
 	}
 
-	p.callerVoiceAt.Store(now.Add(-100 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, now); got != 250*time.Millisecond {
-		t.Errorf("caller quiet 100ms: hold %v, want 250ms", got)
+	p.callerVoiceAt.Store(now.Add(-20 * time.Millisecond).UnixNano())
+	if got := p.holdFrom(base, base, now); got != 330*time.Millisecond {
+		t.Errorf("caller quiet 20ms: hold %v, want 330ms", got)
 	}
 
 	// The VAD missed this utterance: its last stamp is from long before.
@@ -159,7 +159,7 @@ func newTurnBufferPipeline(t *testing.T) *Pipeline {
 }
 
 // A caller who has already been quiet longer than the hold by the time the
-// final lands gets an answer straight away.
+// final lands gets an answer after the short settle, not the full wait.
 func TestTurnBufferSkipsHoldAlreadySpent(t *testing.T) {
 	p := newTurnBufferPipeline(t)
 	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
@@ -168,8 +168,8 @@ func TestTurnBufferSkipsHoldAlreadySpent(t *testing.T) {
 	p.finalCh <- TranscriptEvent{Text: "What's the capital of France?", Final: true, TurnStart: start}
 	select {
 	case ev := <-p.transcriptCh:
-		if took := time.Since(start); took > 150*time.Millisecond {
-			t.Errorf("turn held %v after the caller had been quiet 800ms", took)
+		if took := time.Since(start); took < finalSettle-50*time.Millisecond || took > finalSettle+150*time.Millisecond {
+			t.Errorf("turn held %v after the caller had been quiet 800ms, want about %v", took, finalSettle)
 		}
 		if ev.Text != "What's the capital of France?" {
 			t.Errorf("turn text %q", ev.Text)
@@ -286,8 +286,8 @@ func TestVADMissHold(t *testing.T) {
 		t.Errorf("VAD never heard the caller: hold %v, want %v", got, base+275*time.Millisecond)
 	}
 	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, time.Now()); got != 0 {
-		t.Errorf("VAD heard the caller: hold %v, want 0", got)
+	if got := p.holdFrom(base, base, time.Now()); got != finalSettle {
+		t.Errorf("VAD heard the caller: hold %v, want only the %v settle", got, finalSettle)
 	}
 }
 
@@ -342,5 +342,26 @@ func TestTurnBufferStalePartialDoesNotHold(t *testing.T) {
 	case <-p.transcriptCh:
 	case <-time.After(1500 * time.Millisecond):
 		t.Fatal("a stale partial held the turn")
+	}
+}
+
+// The case finalSettle is for: the final lands after the hold was already
+// spent, and the caller's next sentence starts a moment later. It joins the
+// turn instead of the first sentence being answered alone.
+func TestTurnBufferSecondSentenceJoinsAfterSpentHold(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
+	p.finalCh <- TranscriptEvent{Text: "It's Harlow Properties.", Final: true, TurnStart: time.Now()}
+
+	time.Sleep(150 * time.Millisecond)
+	p.callerVoiceAt.Store(time.Now().UnixNano()) // the VAD hears the next sentence
+	p.finalCh <- TranscriptEvent{Text: "That's my landlord.", Final: true, TurnStart: time.Now()}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "It's Harlow Properties. That's my landlord." {
+			t.Errorf("turn %q, want both sentences", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn never fired")
 	}
 }
