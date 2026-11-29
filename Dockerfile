@@ -7,10 +7,17 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+
 # No cgo: the Opus codec (github.com/godeps/opus) runs the codec as WebAssembly
 # through wazero, a pure-Go runtime, so there is no libopus to link against.
 # This yields a statically linked binary and keeps libopus out of both stages.
-RUN CGO_ENABLED=0 GOOS=linux go build -o /server .
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+    -o /server .
 
 # Run stage — Node.js base for TypeScript plugins; Python added for Python plugins
 FROM node:22-bookworm-slim
