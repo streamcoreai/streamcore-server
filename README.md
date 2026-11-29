@@ -120,7 +120,7 @@ Listed so the table above stays honest — unticked items are real gaps today, n
 - [x] **Session cap** — `server.max_sessions` bounds live sessions globally; past it, `POST /whip` returns 503 with `Retry-After`. Resumes are exempt
 - [x] **Env-var secrets** — every API key and secret can come from the environment (`OPENAI_API_KEY`, `STREAMCORE_JWT_SECRET`, …) instead of `config.toml`. See [Configuration](./docs/configuration.md#secrets-from-environment-variables)
 - [ ] **Metrics export** — `/health` and timing events exist, no Prometheus/OpenTelemetry
-- [ ] **Structured logging** — `log.Printf` text today, no JSON logs carrying `session_id`
+- [ ] **Structured logging** — `internal/session` and `internal/pipeline` use `log/slog` with `session_id`; provider packages still emit routed legacy text
 - [ ] **Versioned releases** — a Docker image ships to GHCR on each GitHub release, but no version in the binary and no tagged standalone binaries yet
 - [ ] **Horizontal scaling** — sessions live in process memory, so the server is single-node; reconnection and resume need sticky routing or an external store to work behind a load balancer
 - [x] **HTTP agent endpoint** — `llm.provider = "agent"` POSTs each turn to an agent you host in any language; replies stream back as speech

@@ -120,7 +120,7 @@ Docker、TURN 端口与生产部署注意事项见[快速开始指南](./docs/qu
 - [x] **会话上限** —— `server.max_sessions` 全局限制活跃会话数；超过后 `POST /whip` 返回 503 并带 `Retry-After`。会话恢复不受限制
 - [x] **环境变量注入密钥** —— 所有 API key 与密钥都可以从环境变量注入（`OPENAI_API_KEY`、`STREAMCORE_JWT_SECRET` 等），不必写进 `config.toml`。见[配置参考](./docs/configuration.zh-CN.md#用环境变量注入密钥)
 - [ ] **指标导出** —— 有 `/health` 与时延事件，但没有 Prometheus/OpenTelemetry
-- [ ] **结构化日志** —— 现在是 `log.Printf` 文本，没有携带 `session_id` 的 JSON 日志
+- [ ] **结构化日志** —— `internal/session` 与 `internal/pipeline` 已使用携带 `session_id` 的 `log/slog`；服务商包仍输出经转接的传统文本
 - [ ] **版本化发布** —— GitHub release 发布时会推送 Docker 镜像到 GHCR，但二进制中还没有版本号，也没有带 tag 的独立二进制
 - [ ] **水平扩展** —— 会话存于进程内存，服务是单节点的；重连与会话恢复要在负载均衡器后工作，需要粘性路由或外部存储
 - [x] **HTTP 智能体端点** —— `llm.provider = "agent"` 把每一轮对话 POST 到你用任意语言托管的智能体，回复以语音流式播报
