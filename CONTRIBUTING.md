@@ -155,6 +155,23 @@ and include the migration story.
    request/response adapter that buffers the whole utterance will be sent back.
 5. Update the capability table in the README, and `README.zh-CN.md` alongside it.
 
+## Versioning and releases
+
+Releases are cut from semantic version tags (`v*`) and documented in
+[CHANGELOG.md](CHANGELOG.md). Until v1.0.0, a minor release may include
+breaking changes; patch releases are limited to compatible fixes. Mark any
+breaking wire protocol, DataChannel event shape, config key, or public SDK
+compatibility change with **BREAKING** in the changelog entry.
+
+The server and the client SDKs release on independent cadences. Server release
+notes should say when a server version requires a minimum SDK version or a
+coordinated client upgrade.
+
+Before pushing a release tag, move the relevant `Unreleased` entries into a
+versioned changelog section with the release date. The release workflow uses
+that section as the hand-written summary at the top of the GitHub release notes
+and fails if it is missing.
+
 ## Pull requests
 
 - One concern per PR; keep refactors separate from behaviour changes.
