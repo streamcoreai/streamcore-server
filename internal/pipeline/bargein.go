@@ -168,7 +168,7 @@ func endsDictation(s string) bool {
 	if last == "" {
 		return false
 	}
-	if dictationTailWords[last] {
+	if dictationTailWords[last] || spokenDigitWords[last] {
 		return true
 	}
 	if len(last) == 1 && last[0] >= 'a' && last[0] <= 'z' {
@@ -266,6 +266,21 @@ var incompleteTailWords = map[string]bool{
 // dictationTailWords are tokens that signal the caller is mid-dictation of
 // an email, phone number, or spelled word — separators and provider names
 // spoken between segments.
+// spokenDigitWords covers numbers the STT writes out ("five four one five")
+// instead of as digits. People read phone and order numbers in groups with a
+// pause between them, and each pause was ending the turn: the agent looked a
+// caller up by "5415" and the next group cancelled the lookup.
+var spokenDigitWords = map[string]bool{
+	"zero": true, "oh": true, "one": true, "two": true, "three": true,
+	"four": true, "five": true, "six": true, "seven": true, "eight": true,
+	"nine": true, "ten": true, "eleven": true, "twelve": true,
+	"thirteen": true, "fourteen": true, "fifteen": true, "sixteen": true,
+	"seventeen": true, "eighteen": true, "nineteen": true, "twenty": true,
+	"thirty": true, "forty": true, "fifty": true, "sixty": true,
+	"seventy": true, "eighty": true, "ninety": true, "hundred": true,
+	"double": true, "triple": true,
+}
+
 var dictationTailWords = map[string]bool{
 	"dot": true, "dash": true, "hyphen": true, "underscore": true,
 	"plus": true, "slash": true, "period": true, "point": true,

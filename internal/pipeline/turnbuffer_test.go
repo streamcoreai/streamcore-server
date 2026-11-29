@@ -244,6 +244,8 @@ func TestMergeWait(t *testing.T) {
 		// Dictation still extends: callers pause much longer between spelled
 		// segments than between words.
 		{"mid-dictation separator", "my email is gary dot", turnMergeIncomplete},
+		{"phone number read in groups", "my number is five four one five", turnMergeIncomplete},
+		{"punctuated number is finished", "It's five four one five.", base},
 		{"spelled letters", "it's g a r", turnMergeIncomplete},
 		{"digit run", "the number is 0 4 1 2", turnMergeIncomplete},
 		{"completed address is not mid-dictation", "gary@example.com.", base},

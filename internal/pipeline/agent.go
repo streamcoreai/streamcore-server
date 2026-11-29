@@ -736,6 +736,9 @@ func (p *Pipeline) drainOutbound() {
 // This runs once, right after the pipeline starts.
 func (p *Pipeline) greet(text string) {
 	log.Printf("[agent] greeting: %s", text)
+	if n, ok := p.llmClient.(llm.AssistantNoter); ok {
+		n.NoteAssistant(text)
+	}
 	// NOTE: speaking flag and "speaking" state event are set inside
 	// synthesizeSentences when TTS audio is actually produced.
 
