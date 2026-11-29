@@ -289,7 +289,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 			p.log("agent").Info("dropped a reply nobody heard from history")
 		}
 		if p.cfg.Pipeline.Debug {
-			timing.Log()
+			timing.Log(p.logger)
 		}
 		return
 	}
@@ -303,7 +303,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 		p.emitAssistantResponseCompleted(gen, userText, tts.StripVoiceTags(responseText.String()))
 	}
 	if p.cfg.Pipeline.Debug {
-		timing.Log()
+		timing.Log(p.logger)
 	}
 }
 

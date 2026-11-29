@@ -2,16 +2,14 @@ package procstat
 
 import (
 	"bytes"
-	"log"
-	"os"
+	"log/slog"
 	"strings"
 	"testing"
 )
 
 func TestTurnTimingLogHit(t *testing.T) {
 	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
 
 	(&TurnTiming{
 		EndpointMs:      600,
@@ -23,7 +21,7 @@ func TestTurnTimingLogHit(t *testing.T) {
 		LLMTTFTMs:       800,
 		FirstSentenceMs: 870,
 		TTSFirstByteMs:  950,
-	}).Log()
+	}).Log(logger)
 
 	out := buf.String()
 	// total = endpoint (600) + turn-boundary→first-audio (950); the merge
@@ -37,10 +35,9 @@ func TestTurnTimingLogHit(t *testing.T) {
 
 func TestTurnTimingLogSkip(t *testing.T) {
 	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
 
-	(&TurnTiming{RAGSkipped: true, RAGSkipReason: "form-active"}).Log()
+	(&TurnTiming{RAGSkipped: true, RAGSkipReason: "form-active"}).Log(logger)
 
 	if out := buf.String(); !strings.Contains(out, "rag=skip:form-active") {
 		t.Errorf("expected skip reason in log, got: %s", out)
@@ -49,5 +46,5 @@ func TestTurnTimingLogSkip(t *testing.T) {
 
 func TestTurnTimingLogNilSafe(t *testing.T) {
 	var tt *TurnTiming
-	tt.Log() // must not panic
+	tt.Log(nil) // must not panic
 }
