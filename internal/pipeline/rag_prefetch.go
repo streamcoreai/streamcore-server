@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"log"
 	"time"
 
 	"github.com/streamcoreai/streamcore-server/internal/rag"
@@ -72,7 +71,7 @@ func (p *Pipeline) takeRAGPrefetch(query string) *ragPrefetchState {
 		return nil
 	}
 	if st.query != query {
-		log.Printf("[agent] RAG prefetch discarded — turn text changed during merge window")
+		p.log("rag").Info("RAG prefetch discarded — turn text changed during merge window")
 		return nil
 	}
 	return st

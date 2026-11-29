@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -39,11 +38,11 @@ func (p *Pipeline) runAgent() {
 			}
 
 			if p.isPassiveAcknowledgement(ev) {
-				log.Printf("[agent] acknowledgement ignored (caller talking over agent): %q", ev.Text)
+				p.log("agent").Info("acknowledgement ignored", "reason", "caller talking over agent", "text", ev.Text)
 				continue
 			}
 
-			log.Printf("[agent] user: %s", ev.Text)
+			p.log("agent").Info("user transcript", "text", ev.Text)
 			p.turnCommittedAt.Store(time.Now().UnixNano())
 			gen := p.supersedeResponse()
 			p.sendEvent(stateMsg{Type: "state", State: "thinking"})
@@ -54,7 +53,7 @@ func (p *Pipeline) runAgent() {
 			if txt, _ := p.lastAgentText.Load().(string); txt != "" {
 				p.interruptedText.Store(txt)
 			}
-			log.Println("[agent] interrupted (barge-in)")
+			p.log("agent").Info("interrupted", "reason", "barge-in")
 			p.supersedeResponse()
 		}
 	}
@@ -157,7 +156,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 	if p.ragClient != nil {
 		if skip, reason := shouldSkipRAG(p, userText); skip {
 			timing.RAGSkipped, timing.RAGSkipReason = true, reason
-			log.Printf("[agent] RAG skipped: %s", reason)
+			p.log("agent").Info("RAG skipped", "reason", reason)
 		} else {
 			query := p.ragSearchQuery(userText)
 			var chunks []string
@@ -176,7 +175,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 			}
 
 			if err != nil {
-				log.Printf("[agent] RAG search error: %v", err)
+				p.log("agent").Warn("RAG search error", "error", err)
 			} else if len(chunks) > 0 {
 				timing.RAGChunks = len(chunks)
 				turn.Context = chunks
@@ -276,7 +275,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 	}
 
 	if err != nil && respCtx.Err() == nil {
-		log.Printf("[agent] LLM error: %v", err)
+		p.log("agent").Error("LLM error", "error", err)
 	}
 
 	wg.Wait()
@@ -287,10 +286,10 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 	// plugin events rather than steering what the agent says next.
 	if !heard && respCtx.Err() != nil {
 		if d, ok := p.llmClient.(llm.UnheardDropper); ok && responseText.Len() > 0 && d.DropUnheardReply(responseText.String()) {
-			log.Printf("[agent] dropped a reply nobody heard from history")
+			p.log("agent").Info("dropped a reply nobody heard from history")
 		}
 		if p.cfg.Pipeline.Debug {
-			timing.Log()
+			timing.Log(p.logger)
 		}
 		return
 	}
@@ -304,7 +303,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 		p.emitAssistantResponseCompleted(gen, userText, tts.StripVoiceTags(responseText.String()))
 	}
 	if p.cfg.Pipeline.Debug {
-		timing.Log()
+		timing.Log(p.logger)
 	}
 }
 
@@ -400,7 +399,7 @@ func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan str
 		}
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Printf("[agent] TTS stream error: %v", err)
+				p.log("agent").Error("TTS stream error", "error", err)
 			}
 			return
 		}
@@ -432,7 +431,7 @@ func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan str
 		for chunk := range stream {
 			if chunk.Err != nil {
 				if ctx.Err() == nil {
-					log.Printf("[agent] TTS error: %v", chunk.Err)
+					p.log("agent").Error("TTS error", "error", chunk.Err)
 				}
 				return
 			}
@@ -735,7 +734,7 @@ func (p *Pipeline) drainOutbound() {
 // greet synthesizes the greeting text via TTS and pushes PCM to outPCMCh.
 // This runs once, right after the pipeline starts.
 func (p *Pipeline) greet(text string) {
-	log.Printf("[agent] greeting: %s", text)
+	p.log("agent").Info("greeting", "text", text)
 	// NOTE: speaking flag and "speaking" state event are set inside
 	// synthesizeSentences when TTS audio is actually produced.
 

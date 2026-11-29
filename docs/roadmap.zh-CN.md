@@ -17,7 +17,7 @@
 - [x] **会话上限。** `server.max_sessions` 在按 IP 限流之上全局限制活跃会话数。超过上限后 `POST /whip` 返回 503 并带 `Retry-After`；会话恢复不受限制，因为它重新接入的会话已被计数。默认为 0（不限制）。见[配置参考](./configuration.zh-CN.md)。
 - [x] **环境变量注入密钥。** 所有密钥都可以通过环境变量注入（`OPENAI_API_KEY`、`DEEPGRAM_API_KEY`、`STREAMCORE_JWT_SECRET` 等），而不必写进 `config.toml`，让密钥不进入镜像与文件。已设置的环境变量覆盖文件中的值，覆盖只按变量名记录日志、绝不记录值。见[配置参考 → 用环境变量注入密钥](./configuration.zh-CN.md#用环境变量注入密钥)。
 - [ ] **指标与可观测性。** 已有 `/health` 与 DataChannel 时延事件，但没有 Prometheus/OpenTelemetry 导出。
-- [ ] **结构化日志。** 现在全部是 `log.Printf` 文本。生产环境需要每行携带 `session_id` 的 JSON 日志 —— 用 `log/slog` 配合会话级 logger，可以渐进迁移。
+- [ ] **结构化日志。** `internal/session` 与 `internal/pipeline` 已使用携带 `session_id` 的 `log/slog`；服务商包仍输出经同一 handler 转接的传统文本。剩余工作是迁移这些包，并阻止新的 `log.Printf` 调用进入仓库。
 - [ ] **版本化发布。** GitHub release 发布时会构建 Docker 镜像并推送到 GHCR。仍然缺少：二进制中嵌入版本号（`-ldflags`）、带 tag 的独立二进制（goreleaser）与 changelog —— 用户还无法询问一个运行中的服务它是什么版本。
 - [ ] **水平扩展方案。** 会话与恢复令牌都存于进程内存，服务因此是单节点的：放在普通负载均衡器后面，ICE 重启与会话恢复会落到错误的实例上而失败。需要一份成文的粘性路由部署模式，或一个外部会话/令牌存储。
 - [ ] **供应链 CI。** CI 已运行 `go test -race`，但没有 `govulncheck`、lint、Dependabot 或镜像扫描。这些是开源基础设施的基本配置，而且每项都只需增加一个文件。

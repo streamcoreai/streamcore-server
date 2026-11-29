@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"log"
 	"strings"
 	"time"
 )
@@ -134,9 +133,9 @@ func (p *Pipeline) maybeRefreshRollingSummary() {
 		summary, err := p.llmClient.OneShot(genCtx, summarySystemPrompt, script)
 		if err != nil {
 			if genCtx.Err() == context.DeadlineExceeded {
-				log.Printf("[summary] rolling summary timed out after %s — will retry on a later turn", time.Since(start).Round(time.Millisecond))
+				p.log("summary").Warn("rolling summary timed out; will retry on a later turn", "elapsed_ms", time.Since(start).Round(time.Millisecond).Milliseconds())
 			} else {
-				log.Printf("[summary] rolling summary failed: %v", err)
+				p.log("summary").Error("rolling summary failed", "error", err)
 			}
 			return
 		}
@@ -146,6 +145,6 @@ func (p *Pipeline) maybeRefreshRollingSummary() {
 		}
 		p.rollingSummary.Store(summary)
 		p.lastSummaryAtEntries.Store(atEntries)
-		log.Printf("[summary] rolling summary refreshed at %d entries (%d chars)", atEntries, len(summary))
+		p.log("summary").Info("rolling summary refreshed", "entries", atEntries, "chars", len(summary))
 	}(int32(entries))
 }

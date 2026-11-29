@@ -1,7 +1,5 @@
 package pipeline
 
-import "log"
-
 // Ducking attenuates the agent's outbound audio while the caller talks over
 // it, instead of cutting straight to silence. A hard cut on every candidate
 // barge-in makes backchannels ("mm-hm", "yeah") clip the agent mid-word; a
@@ -15,7 +13,7 @@ func (p *Pipeline) maybeStartDuck() {
 	}
 	if p.audioMuted.CompareAndSwap(false, true) {
 		p.notifyDuckChange(true)
-		log.Println("[duck] agent audio attenuated (caller speaking)")
+		p.log("duck").Info("agent audio attenuated", "reason", "caller speaking")
 	}
 }
 
@@ -26,7 +24,7 @@ func (p *Pipeline) maybeRestoreDuck() {
 	}
 	if p.audioMuted.CompareAndSwap(true, false) {
 		p.notifyDuckChange(false)
-		log.Println("[duck] agent audio restored")
+		p.log("duck").Info("agent audio restored")
 	}
 }
 

@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +27,7 @@ func (p *Pipeline) runReader() {
 		n, _, err := p.remoteTrack.Read(buf)
 		if err != nil {
 			if p.ctx.Err() == nil {
-				log.Printf("[reader] track read error: %v", err)
+				p.log("reader").Error("track read error", "error", err)
 			}
 			return
 		}
@@ -40,7 +39,7 @@ func (p *Pipeline) runReader() {
 
 		pcm, err := p.decoder.Decode(pkt.Payload)
 		if err != nil {
-			log.Printf("[reader] opus decode error (payload %d bytes): %v", len(pkt.Payload), err)
+			p.log("reader").Warn("opus decode error", "payload_bytes", len(pkt.Payload), "error", err)
 			continue
 		}
 
@@ -55,8 +54,8 @@ func (p *Pipeline) runReader() {
 					maxAbs = s
 				}
 			}
-			log.Printf("[reader] frame=%d payload=%d pcm_samples=%d max_abs=%d ssrc=%d seq=%d",
-				frameCount, len(pkt.Payload), len(pcm), maxAbs, pkt.SSRC, pkt.SequenceNumber)
+			p.log("reader").Debug("decoded audio frame",
+				"frame", frameCount, "payload_bytes", len(pkt.Payload), "pcm_samples", len(pcm), "max_abs", maxAbs, "ssrc", pkt.SSRC, "seq", pkt.SequenceNumber)
 		}
 
 		select {
@@ -90,7 +89,7 @@ func (p *Pipeline) runInbound() {
 		ev := TranscriptEvent{Text: result.Text, Final: result.IsFinal}
 		if result.IsFinal {
 			if span, caller, bg := p.speaker.background(result, time.Now()); bg {
-				log.Printf("[inbound] background speech ignored (level %.0f, caller %.0f): %q", span, caller, result.Text)
+				p.log("inbound").Info("background speech ignored", "level_db", span, "caller_level_db", caller, "text", result.Text)
 				return
 			}
 			ev.TurnStart = time.Now()
@@ -139,7 +138,7 @@ func (p *Pipeline) runInbound() {
 
 	sttClient, err := stt.NewClient(p.ctx, p.cfg, sttCallback)
 	if err != nil {
-		log.Printf("[inbound] STT start error: %v", err)
+		p.log("inbound").Error("STT start error", "error", err)
 		return
 	}
 	// A closure, so whichever client is current when the call ends is closed.
@@ -207,7 +206,7 @@ func (p *Pipeline) runInbound() {
 				hasPartialText.Load() && now.Sub(time.Unix(0, at)) >= callerFinalizeAfter {
 				finalizedFor = at
 				if err := finalizer.Finalize(); err != nil && p.ctx.Err() == nil {
-					log.Printf("[inbound] STT finalize: %v", err)
+					p.log("inbound").Warn("STT finalize error", "error", err)
 				}
 			}
 
@@ -221,7 +220,7 @@ func (p *Pipeline) runInbound() {
 				// A provider socket that drops mid-call used to end
 				// recognition for the rest of the call: the caller kept
 				// talking to an agent that could no longer hear them.
-				log.Printf("[inbound] STT send error: %v; reconnecting", err)
+				p.log("inbound").Warn("STT send error; reconnecting", "error", err)
 				next := p.reconnectSTT(sttCallback)
 				if next == nil {
 					return
@@ -254,7 +253,7 @@ func (p *Pipeline) runInbound() {
 					}
 					guarded := p.readbackBargeInGuardEnabled() && p.readbackInProgress()
 					if isStrongBargeInCommand(partialNowStr) || (!guarded && isMeaningfulBargeInTranscript(partialNowStr)) {
-						log.Printf("[inbound] barge-in on transcript: %q", partialNowStr)
+						p.log("inbound").Info("barge-in on transcript", "text", partialNowStr)
 						bargeInPending = false
 						p.maybeRestoreDuck()
 						p.bargeInVAD.Reset()
@@ -264,7 +263,7 @@ func (p *Pipeline) runInbound() {
 						}
 					} else if time.Since(bargeInStart) >= backchannelWindow {
 						// Speech continued past the suppression window — real interruption.
-						log.Println("[inbound] barge-in confirmed (speech > 600ms)")
+						p.log("inbound").Info("barge-in confirmed", "speech_ms", 600)
 						bargeInPending = false
 						p.maybeRestoreDuck()
 						p.bargeInVAD.Reset()
@@ -281,7 +280,7 @@ func (p *Pipeline) runInbound() {
 						partial, _ := latestPartial.Load("text")
 						partialStr, _ := partial.(string)
 						if !isMeaningfulBargeInTranscript(partialStr) {
-							log.Printf("[inbound] backchannel suppressed: %q", partialStr)
+							p.log("inbound").Info("backchannel suppressed", "text", partialStr)
 							bargeInPending = false
 							hasPartialText.Store(false)
 							p.maybeRestoreDuck()
@@ -290,13 +289,13 @@ func (p *Pipeline) runInbound() {
 							// Mid-readback, a weak correction is usually the
 							// caller agreeing along. Only an explicit command
 							// (stop, cancel, hang up) cuts the readback off.
-							log.Printf("[inbound] readback guard held barge-in: %q", partialStr)
+							p.log("inbound").Info("readback guard held barge-in", "text", partialStr)
 							bargeInPending = false
 							hasPartialText.Store(false)
 							p.maybeRestoreDuck()
 						} else {
 							// Short but not a backchannel — fire immediately.
-							log.Printf("[inbound] barge-in detected (short utterance: %q)", partialStr)
+							p.log("inbound").Info("barge-in detected", "utterance", "short", "text", partialStr)
 							bargeInPending = false
 							p.bargeInVAD.Reset()
 							select {
@@ -319,7 +318,7 @@ func (p *Pipeline) runInbound() {
 					// its voice immediately, and it recovers if this turns out
 					// to be a backchannel.
 					p.maybeStartDuck()
-					log.Println("[inbound] barge-in candidate, checking for backchannel...")
+					p.log("inbound").Info("barge-in candidate, checking for backchannel")
 				}
 			}
 		}
@@ -356,12 +355,12 @@ func (p *Pipeline) reconnectSTT(onResult func(stt.TranscriptResult)) stt.Client 
 		}
 		c, err := stt.NewClient(p.ctx, p.cfg, onResult)
 		if err == nil {
-			log.Printf("[inbound] STT reconnected (attempt %d)", i+1)
+			p.log("inbound").Info("STT reconnected", "attempt", i+1)
 			return c
 		}
-		log.Printf("[inbound] STT reconnect attempt %d failed: %v", i+1, err)
+		p.log("inbound").Warn("STT reconnect attempt failed", "attempt", i+1, "error", err)
 	}
-	log.Printf("[inbound] STT gone after %d reconnect attempts", len(sttReconnectBackoff))
+	p.log("inbound").Error("STT gone after reconnect attempts", "attempts", len(sttReconnectBackoff))
 	return nil
 }
 

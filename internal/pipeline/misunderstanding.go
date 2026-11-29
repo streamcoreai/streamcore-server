@@ -1,7 +1,5 @@
 package pipeline
 
-import "log"
-
 // lowConfidenceRepromptFloor is the STT-confidence ceiling below which a turn
 // is treated as "probably garbled". Set well under the high-care floor (0.75)
 // so this only fires on genuinely poor transcriptions — high-care already
@@ -96,6 +94,6 @@ func (p *Pipeline) misunderstandingNote(userText string) string {
 	}
 
 	streak := p.misunderstandingStreak.Add(1)
-	log.Printf("[misunderstanding] low-confidence turn (conf=%.2f, consecutive=%d)", conf, streak)
+	p.log("misunderstanding").Info("low-confidence turn", "confidence", conf, "consecutive", streak)
 	return misunderstandingLevelDirective(streak)
 }

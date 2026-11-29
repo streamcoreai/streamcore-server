@@ -599,3 +599,29 @@ func TestLoadRejectsBadEchoGuardMode(t *testing.T) {
 		t.Error("Load accepted an unknown echo_guard mode")
 	}
 }
+
+func TestLoadDefaultsLogging(t *testing.T) {
+	path := writeConfig(t, "")
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("config rejected: %v", err)
+	}
+	if cfg.Logging.Level != "info" {
+		t.Errorf("logging.level = %q, want info", cfg.Logging.Level)
+	}
+	if cfg.Logging.Format != "auto" {
+		t.Errorf("logging.format = %q, want auto", cfg.Logging.Format)
+	}
+}
+
+func TestLoadRejectsBadLoggingValues(t *testing.T) {
+	for _, body := range []string{
+		"[logging]\nlevel = \"trace\"\n",
+		"[logging]\nformat = \"xml\"\n",
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("Load accepted invalid logging config: %q", body)
+		}
+	}
+}

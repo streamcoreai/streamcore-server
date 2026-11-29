@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Server     ServerConfig     `toml:"server"`
 	Debug      DebugConfig      `toml:"debug"`
+	Logging    LoggingConfig    `toml:"logging"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Display    DisplayConfig    `toml:"display"`
 	GitHub     GitHubConfig     `toml:"github"`
@@ -55,6 +56,14 @@ type DebugConfig struct {
 	AllowPublic          bool   `toml:"allow_public"`
 	BlockProfileRate     int    `toml:"block_profile_rate"`
 	MutexProfileFraction int    `toml:"mutex_profile_fraction"`
+}
+
+// LoggingConfig controls the process-wide structured log handler. Format
+// empty/auto selects text on a terminal and JSON otherwise, so local output
+// stays readable while production output is queryable.
+type LoggingConfig struct {
+	Level  string `toml:"level"`  // debug, info, warn, or error
+	Format string `toml:"format"` // auto, text, or json
 }
 
 type PluginsConfig struct {
@@ -584,6 +593,8 @@ func Load(path string) (*Config, error) {
 
 	// Apply defaults
 	setDefault(&cfg.Server.Port, "8080")
+	setDefault(&cfg.Logging.Level, "info")
+	setDefault(&cfg.Logging.Format, "auto")
 	if cfg.Server.SessionGraceMs == 0 {
 		cfg.Server.SessionGraceMs = 30000
 	}
@@ -692,6 +703,10 @@ func Load(path string) (*Config, error) {
 		cfg.Grok.Transcription = &t
 	}
 
+	if err := cfg.validateLogging(); err != nil {
+		return nil, err
+	}
+
 	if err := cfg.validateEchoGuard(); err != nil {
 		return nil, err
 	}
@@ -761,6 +776,20 @@ func (c *Config) EchoGuardFor(aecAbsent bool) bool {
 		return aecAbsent
 	default:
 		return false
+	}
+}
+
+func (c *Config) validateLogging() error {
+	switch c.Logging.Level {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("[logging] level = %q must be debug, info, warn, or error", c.Logging.Level)
+	}
+	switch c.Logging.Format {
+	case "auto", "text", "json":
+		return nil
+	default:
+		return fmt.Errorf("[logging] format = %q must be auto, text, or json", c.Logging.Format)
 	}
 }
 

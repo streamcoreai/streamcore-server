@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"log"
 	"strings"
 	"time"
 
@@ -78,7 +77,7 @@ func (p *Pipeline) dispatchPluginEvent(gen uint64, event plugin.PluginEvent, seq
 
 	outputs, err := p.pluginMgr.DispatchEvent(ctx, event)
 	if err != nil {
-		log.Printf("[lifecycle] %s handler error for %s: %v", event.Type, event.TurnID, err)
+		p.log("lifecycle").Error("plugin lifecycle handler error", "event_type", event.Type, "turn_id", event.TurnID, "error", err)
 	}
 
 	for _, output := range outputs {
@@ -95,7 +94,7 @@ func (p *Pipeline) dispatchPluginEvent(gen uint64, event plugin.PluginEvent, seq
 			continue
 		}
 		if err := p.sendEvent(output.Payload); err != nil {
-			log.Printf("[lifecycle] send %s for %s: %v", output.Type, event.TurnID, err)
+			p.log("lifecycle").Error("send lifecycle output", "output_type", output.Type, "turn_id", event.TurnID, "error", err)
 		}
 	}
 }

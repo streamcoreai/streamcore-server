@@ -2,7 +2,7 @@ package pipeline
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -43,6 +43,7 @@ const reflexDedupTTL = 10 * time.Second
 // One per Pipeline. The tool list is snapshotted at construction because
 // partials arrive several times a second and the registry lock is not free.
 type partialReflex struct {
+	logger  *slog.Logger
 	entries []reflexEntry
 
 	// send delivers a hit. Set by the Pipeline after construction, because a
@@ -87,7 +88,7 @@ type pendingCapture struct {
 	timer   *time.Timer
 }
 
-func newPartialReflex(mgr *plugin.Manager) *partialReflex {
+func newPartialReflex(mgr *plugin.Manager, logger *slog.Logger) *partialReflex {
 	if mgr == nil {
 		return nil
 	}
@@ -96,7 +97,12 @@ func newPartialReflex(mgr *plugin.Manager) *partialReflex {
 		return nil
 	}
 
+	if logger == nil {
+		logger = slog.Default()
+	}
+
 	r := &partialReflex{
+		logger:       logger,
 		fired:        make(map[string]bool, len(tools)),
 		firedAnchors: make(map[string]int, len(tools)),
 		pending:      make(map[string]*pendingCapture, len(tools)),
@@ -113,9 +119,16 @@ func newPartialReflex(mgr *plugin.Manager) *partialReflex {
 			settle:     spec.Settle(),
 			once:       spec.OncePerTurn,
 		})
-		log.Printf("[reflex] %s fires on %v %v", tool.Name(), match, startsWith)
+		r.log().Info("partial reflex registered", "tool", tool.Name(), "match", match, "starts_with", startsWith)
 	}
 	return r
+}
+
+func (r *partialReflex) log() *slog.Logger {
+	if r != nil && r.logger != nil {
+		return r.logger.With("component", "reflex")
+	}
+	return slog.Default().With("component", "reflex")
 }
 
 // endUtterance clears the once-per-turn memory and abandons any capture still
@@ -199,7 +212,7 @@ func (r *partialReflex) stageLocked(entry *reflexEntry, text string) {
 	p.timer = time.AfterFunc(entry.settle, func() {
 		defer func() {
 			if v := recover(); v != nil {
-				log.Printf("[reflex] panic firing %s: %v\n%s", name, v, debug.Stack())
+				r.log().Error("panic firing partial reflex", "tool", name, "panic", v, "stack", string(debug.Stack()))
 			}
 		}()
 		r.settled(entry, p)
@@ -242,7 +255,7 @@ func (r *partialReflex) settled(entry *reflexEntry, p *pendingCapture) {
 	}
 	args, err := json.Marshal(map[string]string{entry.arg: p.text})
 	if err != nil {
-		log.Printf("[reflex] %s: encode capture: %v", name, err)
+		r.log().Error("encode partial reflex capture", "tool", name, "error", err)
 		return
 	}
 	send(reflexHit{tool: entry.tool, args: args})
@@ -339,18 +352,18 @@ func (p *Pipeline) fireReflex(hit reflexHit, partial string) {
 	started := time.Now()
 	raw, err := hit.tool.Execute(hit.args)
 	if err != nil {
-		log.Printf("[reflex] %s: %v", hit.tool.Name(), err)
+		p.log("reflex").Error("partial reflex tool failed", "tool", hit.tool.Name(), "error", err)
 		return
 	}
 	for _, emission := range plugin.ParseResult(raw).Emit {
 		if err := p.emit(emission); err != nil {
-			log.Printf("[reflex] %s: %v", hit.tool.Name(), err)
+			p.log("reflex").Error("partial reflex emission failed", "tool", hit.tool.Name(), "topic", emission.Topic, "error", err)
 			continue
 		}
 		p.rememberReflexEmission(emission)
 		// The number worth measuring: how long from the words landing in a
 		// partial to the packet being on the wire.
-		log.Printf("[reflex] %s fired on %q in %s", hit.tool.Name(), partial, time.Since(started))
+		p.log("reflex").Info("partial reflex fired", "tool", hit.tool.Name(), "partial", partial, "elapsed_ms", time.Since(started).Milliseconds())
 	}
 }
 
