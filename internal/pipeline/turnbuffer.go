@@ -37,12 +37,22 @@ const (
 	// caller to count as still talking. The VAD refreshes the stamp every
 	// frame while it hears speech, so this only needs to span a frame or two.
 	callerTalking = 100 * time.Millisecond
+	// partialFresh is how long a partial keeps a turn held. Deepgram sends
+	// one at least every second while words are coming; a partial that never
+	// got its final stops holding after this.
+	partialFresh = 1500 * time.Millisecond
+	// finalSettle is the least a complete-looking turn waits after its final.
+	// The final lands about 800ms after the caller's last voiced frame, which
+	// had already used up the whole wait, while a caller with a second
+	// sentence starts it after about half a second. With no hold at all the
+	// VAD and the STT had not yet registered that sentence, and the first one
+	// was answered on its own.
+	finalSettle = 300 * time.Millisecond
 )
 
 // holdFrom turns a merge wait into how long to hold from now. A
 // complete-looking turn's wait is caller silence, counted from their last
-// voiced frame: provider endpointing has usually spent more than the whole
-// wait before the final arrives, so the turn goes straight through. An
+// voiced frame, and never less than finalSettle from the final. An
 // incomplete-looking turn keeps the full wait from the final, as it always had.
 func (p *Pipeline) holdFrom(wait, base time.Duration, now time.Time) time.Duration {
 	if wait != base {
@@ -56,7 +66,7 @@ func (p *Pipeline) holdFrom(wait, base time.Duration, now time.Time) time.Durati
 	if since > callerVoiceFresh {
 		return wait + p.vadMissHold
 	}
-	return max(wait-since, 0)
+	return max(wait-since, finalSettle)
 }
 
 // legacyEndpointing is the Deepgram endpointing the turn buffer's numbers were
@@ -79,10 +89,16 @@ func vadMissHoldFor(cfg *config.Config) time.Duration {
 }
 
 // callerStillTalking reports whether the VAD heard the caller in the last
-// frame or two.
+// frame or two, or the STT is partway through words it has not finalised.
+// The second matters for a caller reading a number in groups: on the MIVAS
+// runs the VAD often had nothing between groups while Deepgram was already
+// transcribing the next one, and each group became its own turn.
 func (p *Pipeline) callerStillTalking(now time.Time) bool {
-	at := p.callerVoiceAt.Load()
-	return at != 0 && now.Sub(time.Unix(0, at)) < callerTalking
+	if at := p.callerVoiceAt.Load(); at != 0 && now.Sub(time.Unix(0, at)) < callerTalking {
+		return true
+	}
+	at := p.callerPartialAt.Load()
+	return at != 0 && now.Sub(time.Unix(0, at)) < partialFresh
 }
 
 // mergeWait returns how long to hold a pending turn before answering it.
@@ -97,10 +113,17 @@ func mergeWait(text string, base time.Duration) time.Duration {
 	if endsTerminal(text) {
 		return base
 	}
-	if endsIncomplete(text) || endsDictation(text) {
+	if endsIncomplete(text) || endsDictation(text) || endsComma(text) {
 		return turnMergeIncomplete
 	}
 	return base
+}
+
+// endsComma: Deepgram ends a final on a comma when the caller paused
+// mid-list ("My date of birth," / "is May ninth,"). Kept out of
+// endsIncomplete, which also feeds the misunderstanding check.
+func endsComma(text string) bool {
+	return strings.HasSuffix(strings.TrimSpace(text), ",")
 }
 
 // runTurnBuffer debounces final transcripts into whole turns. It waits a
@@ -116,7 +139,7 @@ func mergeWait(text string, base time.Duration) time.Duration {
 func (p *Pipeline) runTurnBuffer() {
 	base := time.Duration(p.cfg.Pipeline.TurnMergeMs) * time.Millisecond
 	if base <= 0 {
-		base = 350 * time.Millisecond
+		base = 700 * time.Millisecond
 	}
 
 	var (
@@ -180,9 +203,15 @@ func (p *Pipeline) runTurnBuffer() {
 				pending.OverAgentSpeech = pending.OverAgentSpeech || ev.OverAgentSpeech
 			}
 
-			// A caller still mid-thought gets a longer grace period.
-			wait := p.holdFrom(mergeWait(pending.Text, base), base, time.Now())
-			if elapsed := time.Since(turnBegan); elapsed+wait > turnMergeMax {
+			// A caller still mid-thought gets a longer grace period. Text that
+			// stops mid-phrase ("Zip nine four one one zero. Card ending two
+			// two zero eight,") is not cut at turnMergeMax either, only at
+			// turnMergeSpeakingMax: answering it is answering half a sentence.
+			hold := mergeWait(pending.Text, base)
+			wait := p.holdFrom(hold, base, time.Now())
+			elapsed := time.Since(turnBegan)
+			midPhrase := hold != base && elapsed+wait <= turnMergeSpeakingMax
+			if elapsed+wait > turnMergeMax && !midPhrase {
 				if remaining := turnMergeMax - elapsed; remaining > 0 {
 					wait = remaining
 				} else if p.callerStillTalking(time.Now()) && elapsed < turnMergeSpeakingMax {

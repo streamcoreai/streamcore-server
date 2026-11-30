@@ -168,7 +168,7 @@ func endsDictation(s string) bool {
 	if last == "" {
 		return false
 	}
-	if dictationTailWords[last] {
+	if dictationTailWords[last] || spokenDigitWords[last] {
 		return true
 	}
 	if len(last) == 1 && last[0] >= 'a' && last[0] <= 'z' {
@@ -256,11 +256,27 @@ var incompleteTailWords = map[string]bool{
 	"the": true, "a": true, "an": true, "my": true, "your": true, "this": true,
 	"to": true, "of": true, "for": true, "with": true, "at": true, "on": true, "in": true,
 	"by": true, "from": true, "about": true, "into": true, "onto": true, "over": true, "under": true,
+	"through": true, "until": true, "between": true, "against": true, "than": true,
 	"is": true, "are": true, "was": true, "were": true, "be": true, "been": true, "being": true,
 	"am": true, "do": true, "does": true, "did": true, "have": true, "has": true, "had": true,
 	"will": true, "would": true, "can": true, "could": true, "shall": true, "should": true,
 	"may": true, "might": true, "must": true,
 	"i": true, "you": true, "he": true, "she": true, "we": true, "they": true, "it": true,
+}
+
+// spokenDigitWords covers numbers the STT writes out ("five four one five")
+// instead of as digits. People read phone and order numbers in groups with a
+// pause between them, and each pause was ending the turn: the agent looked a
+// caller up by "5415" and the next group cancelled the lookup.
+var spokenDigitWords = map[string]bool{
+	"zero": true, "oh": true, "one": true, "two": true, "three": true,
+	"four": true, "five": true, "six": true, "seven": true, "eight": true,
+	"nine": true, "ten": true, "eleven": true, "twelve": true,
+	"thirteen": true, "fourteen": true, "fifteen": true, "sixteen": true,
+	"seventeen": true, "eighteen": true, "nineteen": true, "twenty": true,
+	"thirty": true, "forty": true, "fifty": true, "sixty": true,
+	"seventy": true, "eighty": true, "ninety": true, "hundred": true,
+	"double": true, "triple": true,
 }
 
 // dictationTailWords are tokens that signal the caller is mid-dictation of

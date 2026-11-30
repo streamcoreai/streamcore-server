@@ -155,16 +155,21 @@ func (c *openaiClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 	c.mu.Unlock()
 
 	// Tool-call loop: LLM may request tools multiple times before answering.
-	// Capped conservatively — most legitimate flows complete in <= 2 rounds.
-	// Higher caps just let broken prompts rack up latency.
-	const maxToolRounds = 4
+	// A business flow can chain look up, verify, fetch, act in one turn, and
+	// on MIVAS-style tasks 4 rounds cut real work off mid-chain.
+	const maxToolRounds = 8
 
 	// Track (name|args) signatures across rounds so we can break out of
 	// pathological loops where the LLM keeps calling the same tool with the
 	// same arguments after it errored (seen when the user requests a
 	// capability that isn't enabled — the model desperately retries unrelated
-	// tools instead of giving up).
+	// tools instead of giving up). Each signature remembers how many tools
+	// had run when it last ran: a repeat only counts if nothing ran since.
+	// "verify -> not found, look the caller up first -> lookup -> verify" is
+	// the model doing what the tool asked, and blocking that retry failed
+	// the call.
 	seenCalls := make(map[string]int)
+	executed := 0
 
 	for round := 0; ; round++ {
 		result, toolCalls, err := c.streamCompletion(ctx, onChunk, onSentence)
@@ -196,12 +201,12 @@ func (c *openaiClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 		repeatedAll := true
 		for _, tc := range toolCalls {
 			sig := tc.Name + "|" + string(tc.Arguments)
-			prev := seenCalls[sig]
+			ranAt, seen := seenCalls[sig]
 
 			log.Printf("[llm] tool call: %s(%s)", tc.Name, truncate(string(tc.Arguments), 100))
 
 			var output string
-			if prev >= 1 {
+			if seen && ranAt == executed {
 				// Model asked for the exact same call again — short-circuit
 				// with a terse note rather than re-running the tool.
 				output = fmt.Sprintf(
@@ -212,18 +217,28 @@ func (c *openaiClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 			} else {
 				repeatedAll = false
 				out, err := handler(ctx, tc)
+				executed++
 				if err != nil {
 					output = fmt.Sprintf("Error: %v", err)
 				} else {
 					output = out
 					// Only mark as seen on success so the LLM can retry
 					// after transient errors (e.g. broken pipe).
-					seenCalls[sig] = prev + 1
+					seenCalls[sig] = executed
 				}
 				log.Printf("[llm] tool result: %s", truncate(output, 100))
 			}
 
+			// A barge-in cancels this turn while the tool runs, and the next
+			// turn may already have patched the call and appended the
+			// caller's words. A result appended now would land after them,
+			// and OpenAI rejects every later request with an orphaned tool
+			// message, which left the agent silent for the rest of the call.
 			c.mu.Lock()
+			if ctx.Err() != nil || c.hasToolResult(tc.ID) {
+				c.mu.Unlock()
+				return result, ctx.Err()
+			}
 			c.history = append(c.history, openai.ChatCompletionMessage{
 				Role:       openai.ChatMessageRoleTool,
 				Content:    output,
@@ -249,6 +264,8 @@ func (c *openaiClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 // single interrupted tool call would otherwise break every later turn in the
 // call.
 func (c *openaiClient) reconcileHistory() {
+	c.dropOrphanToolResults()
+
 	// Pass 1: collect every tool_call_id an assistant asked for, plus every
 	// tool result already present.
 	type pendingRef struct {
@@ -310,6 +327,59 @@ func (c *openaiClient) reconcileHistory() {
 			append([]openai.ChatCompletionMessage{p.msg}, c.history[insertAt:]...)...,
 		)
 	}
+}
+
+// hasToolResult reports whether history already answers callID. Caller holds c.mu.
+func (c *openaiClient) hasToolResult(callID string) bool {
+	for i := len(c.history) - 1; i >= 0; i-- {
+		if m := c.history[i]; m.Role == openai.ChatMessageRoleTool && m.ToolCallID == callID {
+			return true
+		}
+	}
+	return false
+}
+
+// dropOrphanToolResults removes tool messages that do not sit in the run
+// right after the assistant message that asked for them, and second answers
+// to the same call. Either one makes OpenAI refuse the whole history, so a
+// single stray result would end the conversation; dropping it costs nothing
+// the model needs.
+func (c *openaiClient) dropOrphanToolResults() {
+	kept := c.history[:0:0]
+	var asked map[string]bool
+	for _, m := range c.history {
+		switch {
+		case m.Role == openai.ChatMessageRoleAssistant && len(m.ToolCalls) > 0:
+			asked = make(map[string]bool, len(m.ToolCalls))
+			for _, tc := range m.ToolCalls {
+				asked[tc.ID] = true
+			}
+		case m.Role == openai.ChatMessageRoleTool:
+			if !asked[m.ToolCallID] {
+				log.Printf("[llm] dropping orphaned tool result for %s", m.ToolCallID)
+				continue
+			}
+			delete(asked, m.ToolCallID)
+		default:
+			asked = nil
+		}
+		kept = append(kept, m)
+	}
+	c.history = kept
+}
+
+// NoteAssistant records something the agent said outside a Chat turn, such
+// as the greeting, so the model knows the caller has already heard it.
+func (c *openaiClient) NoteAssistant(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.history = append(c.history, openai.ChatCompletionMessage{
+		Role:    openai.ChatMessageRoleAssistant,
+		Content: text,
+	})
 }
 
 // forceTextResponse nudges the model into a text reply when the tool-call loop
