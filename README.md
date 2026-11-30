@@ -177,13 +177,41 @@ Plugin SDKs: `@streamcore/plugin` and `streamcore-plugin` in [plugin-sdk](https:
 
 ## Sponsors & Supporters
 
-<!-- The public live demo is powered by generous API credits from our sponsors. -->
+Credits from these companies keep the [live demo](https://streamcore.ai) free to try and StreamCore open source. Vultr is StreamCore's cloud infrastructure partner through the Vultr Open Source Credits Program.
 
-<div align="center">
-<!-- Logos will go here once received -->
-</div>
+<table align="center">
+  <tr>
+    <td align="center" width="34%">
+      <a href="https://cartesia.ai">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/cartesia-startups-dark.svg" />
+          <img src="./assets/sponsors/cartesia-startups-light.svg" alt="Cartesia Startups" height="22" />
+        </picture>
+      </a>
+      <br /><sub>Text-to-speech</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://deepgram.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/deepgram-dark.svg" />
+          <img src="./assets/sponsors/deepgram-light.svg" alt="Deepgram" height="28" />
+        </picture>
+      </a>
+      <br /><sub>Speech-to-text</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://www.vultr.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/vultr-dark.svg" />
+          <img src="./assets/sponsors/vultr-light.svg" alt="Vultr" height="44" />
+        </picture>
+      </a>
+      <br /><sub>Cloud infrastructure partner</sub>
+    </td>
+  </tr>
+</table>
 
-Thank you! Interested in sponsoring? Reach out for logo placement on GitHub + demo page.
+Interested in sponsoring? Reach out for logo placement here and on the demo page.
 
 ## Contributing
 
