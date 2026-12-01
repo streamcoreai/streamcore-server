@@ -180,13 +180,41 @@ React Native / Expo（`@streamcore/react-native-sdk`）已完成，尚未发布�
 
 ## 赞助与支持
 
-<!-- The public live demo is powered by generous API credits from our sponsors. -->
+这些公司提供的额度让[在线演示](https://streamcore.ai)可以免费试用，也让 StreamCore 保持开源。Vultr 通过 Vultr Open Source Credits Program 成为 StreamCore 的云基础设施合作伙伴。
 
-<div align="center">
-<!-- Logos will go here once received -->
-</div>
+<table align="center">
+  <tr>
+    <td align="center" width="34%">
+      <a href="https://cartesia.ai">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/cartesia-startups-dark.svg" />
+          <img src="./assets/sponsors/cartesia-startups-light.svg" alt="Cartesia Startups" height="22" />
+        </picture>
+      </a>
+      <br /><sub>语音合成</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://deepgram.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/deepgram-dark.svg" />
+          <img src="./assets/sponsors/deepgram-light.svg" alt="Deepgram" height="28" />
+        </picture>
+      </a>
+      <br /><sub>语音识别</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://www.vultr.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/vultr-dark.svg" />
+          <img src="./assets/sponsors/vultr-light.svg" alt="Vultr" height="44" />
+        </picture>
+      </a>
+      <br /><sub>云基础设施合作伙伴</sub>
+    </td>
+  </tr>
+</table>
 
-感谢！有意赞助？欢迎联系，可在 GitHub 与演示页展示 logo。
+有意赞助？欢迎联系，可在此处与演示页展示 logo。
 
 ## 参与贡献
 

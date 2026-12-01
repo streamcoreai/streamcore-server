@@ -119,13 +119,13 @@ func TestHoldFrom(t *testing.T) {
 	}
 
 	p.callerVoiceAt.Store(now.Add(-800 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, now); got != 0 {
-		t.Errorf("caller quiet 800ms already: hold %v, want 0", got)
+	if got := p.holdFrom(base, base, now); got != finalSettle {
+		t.Errorf("caller quiet 800ms already: hold %v, want the %v settle", got, finalSettle)
 	}
 
-	p.callerVoiceAt.Store(now.Add(-100 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, now); got != 250*time.Millisecond {
-		t.Errorf("caller quiet 100ms: hold %v, want 250ms", got)
+	p.callerVoiceAt.Store(now.Add(-20 * time.Millisecond).UnixNano())
+	if got := p.holdFrom(base, base, now); got != 330*time.Millisecond {
+		t.Errorf("caller quiet 20ms: hold %v, want 330ms", got)
 	}
 
 	// The VAD missed this utterance: its last stamp is from long before.
@@ -159,7 +159,7 @@ func newTurnBufferPipeline(t *testing.T) *Pipeline {
 }
 
 // A caller who has already been quiet longer than the hold by the time the
-// final lands gets an answer straight away.
+// final lands gets an answer after the short settle, not the full wait.
 func TestTurnBufferSkipsHoldAlreadySpent(t *testing.T) {
 	p := newTurnBufferPipeline(t)
 	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
@@ -168,8 +168,8 @@ func TestTurnBufferSkipsHoldAlreadySpent(t *testing.T) {
 	p.finalCh <- TranscriptEvent{Text: "What's the capital of France?", Final: true, TurnStart: start}
 	select {
 	case ev := <-p.transcriptCh:
-		if took := time.Since(start); took > 150*time.Millisecond {
-			t.Errorf("turn held %v after the caller had been quiet 800ms", took)
+		if took := time.Since(start); took < finalSettle-50*time.Millisecond || took > finalSettle+150*time.Millisecond {
+			t.Errorf("turn held %v after the caller had been quiet 800ms, want about %v", took, finalSettle)
 		}
 		if ev.Text != "What's the capital of France?" {
 			t.Errorf("turn text %q", ev.Text)
@@ -244,6 +244,10 @@ func TestMergeWait(t *testing.T) {
 		// Dictation still extends: callers pause much longer between spelled
 		// segments than between words.
 		{"mid-dictation separator", "my email is gary dot", turnMergeIncomplete},
+		{"phone number read in groups", "my number is five four one five", turnMergeIncomplete},
+		{"paused on a comma", "My date of birth,", turnMergeIncomplete},
+		{"dangling preposition", "Free changes through", turnMergeIncomplete},
+		{"punctuated number is finished", "It's five four one five.", base},
 		{"spelled letters", "it's g a r", turnMergeIncomplete},
 		{"digit run", "the number is 0 4 1 2", turnMergeIncomplete},
 		{"completed address is not mid-dictation", "gary@example.com.", base},
@@ -284,8 +288,8 @@ func TestVADMissHold(t *testing.T) {
 		t.Errorf("VAD never heard the caller: hold %v, want %v", got, base+275*time.Millisecond)
 	}
 	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
-	if got := p.holdFrom(base, base, time.Now()); got != 0 {
-		t.Errorf("VAD heard the caller: hold %v, want 0", got)
+	if got := p.holdFrom(base, base, time.Now()); got != finalSettle {
+		t.Errorf("VAD heard the caller: hold %v, want only the %v settle", got, finalSettle)
 	}
 }
 
@@ -302,5 +306,89 @@ func TestToolWaitsForContinuation(t *testing.T) {
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 	if _, err := p.runTool(ctx, nil, nil); err == nil {
 		t.Fatal("tool ran for a turn the caller was still finishing")
+	}
+}
+
+// A caller reading a number in groups: the VAD saw nothing between groups,
+// but Deepgram was already sending partials for the next one. The turn waits
+// for that group's final instead of answering "two one two".
+func TestTurnBufferHoldsWhilePartialsArrive(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.finalCh <- TranscriptEvent{Text: "My mobile is two one two dash five five five", Final: true, TurnStart: time.Now()}
+	time.Sleep(100 * time.Millisecond)
+	p.callerPartialAt.Store(time.Now().UnixNano())
+	select {
+	case ev := <-p.transcriptCh:
+		t.Fatalf("turn %q fired while the STT had words in progress", ev.Text)
+	case <-time.After(1200 * time.Millisecond):
+	}
+
+	p.callerPartialAt.Store(0) // the final below closes the partial
+	p.finalCh <- TranscriptEvent{Text: "dash zero one seven.", Final: true, TurnStart: time.Now()}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "My mobile is two one two dash five five five dash zero one seven." {
+			t.Errorf("merged turn %q", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("merged turn never fired")
+	}
+}
+
+// A partial that never got its final stops holding the turn.
+func TestTurnBufferStalePartialDoesNotHold(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.callerPartialAt.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	p.finalCh <- TranscriptEvent{Text: "That's all, thanks.", Final: true, TurnStart: time.Now()}
+	select {
+	case <-p.transcriptCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("a stale partial held the turn")
+	}
+}
+
+// The case finalSettle is for: the final lands after the hold was already
+// spent, and the caller's next sentence starts a moment later. It joins the
+// turn instead of the first sentence being answered alone.
+func TestTurnBufferSecondSentenceJoinsAfterSpentHold(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	p.callerVoiceAt.Store(time.Now().Add(-800 * time.Millisecond).UnixNano())
+	p.finalCh <- TranscriptEvent{Text: "It's Harlow Properties.", Final: true, TurnStart: time.Now()}
+
+	time.Sleep(150 * time.Millisecond)
+	p.callerVoiceAt.Store(time.Now().UnixNano()) // the VAD hears the next sentence
+	p.finalCh <- TranscriptEvent{Text: "That's my landlord.", Final: true, TurnStart: time.Now()}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "It's Harlow Properties. That's my landlord." {
+			t.Errorf("turn %q, want both sentences", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn never fired")
+	}
+}
+
+// A long line read in pieces that each end mid-phrase is not cut at
+// turnMergeMax: the caller is still giving the zip and card.
+func TestTurnBufferMidPhrasePassesMergeCap(t *testing.T) {
+	p := newTurnBufferPipeline(t)
+	parts := []string{"Zip,", "nine four one one zero,", "card ending two two zero eight,", "and the order is", "KE four four seven nine zero zero two."}
+	for i, part := range parts {
+		p.finalCh <- TranscriptEvent{Text: part, Final: true, TurnStart: time.Now()}
+		if i < len(parts)-1 {
+			select {
+			case ev := <-p.transcriptCh:
+				t.Fatalf("turn %q fired mid-phrase", ev.Text)
+			case <-time.After(800 * time.Millisecond):
+			}
+		}
+	}
+	select {
+	case ev := <-p.transcriptCh:
+		if ev.Text != "Zip, nine four one one zero, card ending two two zero eight, and the order is KE four four seven nine zero zero two." {
+			t.Errorf("turn %q", ev.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn never fired")
 	}
 }

@@ -83,6 +83,13 @@ type UnheardDropper interface {
 	DropUnheardReply(reply string) bool
 }
 
+// AssistantNoter is implemented by clients that keep their history in-process,
+// so the pipeline can record what the agent said outside a turn. Without the
+// greeting in history the model introduced itself a second time.
+type AssistantNoter interface {
+	NoteAssistant(text string)
+}
+
 // NewClient returns an LLM client for the configured provider.
 //
 // resourceID is who is on the call, empty when nobody was identified. Only the

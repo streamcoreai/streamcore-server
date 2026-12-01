@@ -325,6 +325,15 @@ func (c *ollamaClient) OneShot(ctx context.Context, system, user string) (string
 	return strings.TrimSpace(out.String()), nil
 }
 
+func (c *ollamaClient) NoteAssistant(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.history = append(c.history, api.Message{Role: "assistant", Content: text})
+}
+
 func (c *ollamaClient) DropUnheardReply(reply string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
