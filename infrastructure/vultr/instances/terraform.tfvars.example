@@ -1,0 +1,23 @@
+# Copy to terraform.tfvars (gitignored: it holds the API key).
+
+vultr_api_key = "<Vultr API key>"
+
+ssh_public_key    ="ssh-ed25519 AAAA... voiceagent-deploy"
+ssh_allowed_cidrs = ["0.0.0.0/0"] # Restrict to your IP for production
+plan              = "vc2-2c-2gb"
+domain            = "voice.streamcore.ai"
+
+# Vultr DNS hosts `domain` as a zone with one A record per region. It takes
+# effect once the parent zone has NS records for ns1.vultr.com / ns2.vultr.com.
+manage_dns = true
+
+# Where `domain` itself points. If that name is live today, set its current IP
+# before delegating or it stops resolving. Later, set a region key to move it.
+# apex = "203.0.113.10"
+# apex = "us"
+
+regions = {
+  us = { region = "ewr" } # New Jersey
+  ap = { region = "sgp" } # Singapore
+  au = { region = "syd" } # Sydney
+}

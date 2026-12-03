@@ -15,4 +15,4 @@
 | [Architecture](./architecture.md) | Media flow, why Go, package layout |
 | [Roadmap / TODO](./roadmap.md) | Checklist of what is **not** built yet, grouped by area |
 
-Deploying on AWS EC2: [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md). Security: [SECURITY.md](../SECURITY.md).
+Deploying on Vultr (multi-region): [`infrastructure/vultr/instances`](../infrastructure/vultr/instances/). Deploying on AWS EC2: [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md). Security: [SECURITY.md](../SECURITY.md).

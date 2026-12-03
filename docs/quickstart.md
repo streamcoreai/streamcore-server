@@ -7,7 +7,7 @@ Docker and fully-local variants.
 
 ## Prerequisites
 
-For Docker: Docker. There is no Compose file for local development — Compose is used only by the EC2 deployment in [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/).
+For Docker: Docker. There is no Compose file for local development — Compose is used only by the cloud deployments in [`infrastructure/vultr/instances`](../infrastructure/vultr/instances/) and [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/).
 
 For local development:
 
@@ -45,7 +45,7 @@ docker run --rm \
   streamcore-server
 ```
 
-On Linux, prefer `--network host` over publishing that range: Docker starts a userland proxy per published port, so a 10,000-port UDP range makes container startup slow and adds a hop to every relayed packet. That is why the EC2 deployment uses `network_mode: host`.
+On Linux, prefer `--network host` over publishing that range: Docker starts a userland proxy per published port, so a 10,000-port UDP range makes container startup slow and adds a hop to every relayed packet. That is why the Vultr and EC2 deployments use `network_mode: host`.
 
 ## Connect a client
 
