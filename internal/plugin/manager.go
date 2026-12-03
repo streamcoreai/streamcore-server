@@ -104,7 +104,11 @@ func (m *Manager) LoadAll(ctx context.Context) error {
 
 	m.announceReady(ctx)
 
-	log.Printf("[plugins] loaded %d plugins, %d skills from %s", len(m.plugins), len(m.skills), absDir)
+	m.mu.RLock()
+	pluginCount := len(m.plugins)
+	skillCount := len(m.skills)
+	m.mu.RUnlock()
+	log.Printf("[plugins] loaded %d plugins, %d skills from %s", pluginCount, skillCount, absDir)
 	return nil
 }
 

@@ -1,0 +1,4 @@
+name: [unterminated
+version: 1
+tools:
+  - name: broken.ping

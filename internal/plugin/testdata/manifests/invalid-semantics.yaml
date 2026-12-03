@@ -1,0 +1,2 @@
+description: This fixture parses as YAML but cannot validate as a plugin manifest.
+version: 1
