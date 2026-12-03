@@ -27,6 +27,12 @@ import (
 )
 
 func main() {
+	if versionRequested(os.Args[1:]) {
+		if err := printVersion(os.Stdout); err != nil {
+			log.Fatalf("version: %v", err)
+		}
+		return
+	}
 	started := time.Now()
 	build := currentBuildInfo()
 	log.Printf("streamcore-server %s (commit %s, built %s, %s)", build.Version, build.Commit, build.Built, build.Go)

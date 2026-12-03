@@ -1,0 +1,119 @@
+# Release static binaries and container images for version tags.
+#
+# deploy-ec2.yml intentionally remains the only deployment path. This workflow
+# only publishes release artifacts; it does not deploy them.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOCKER_IMAGE: ghcr.io/${{ github.repository_owner }}/streamcore-server
+
+jobs:
+  binaries:
+    name: Static binaries
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Validate tag and extract changelog summary
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag $VERSION is not a semantic version tag (for example, v0.1.0)"
+            exit 1
+          fi
+
+          SECTION="## [${VERSION#v}]"
+          SUMMARY=$(awk -v section="$SECTION" '
+            index($0, section) == 1 { in_section = 1; next }
+            /^## \[/ && in_section { exit }
+            in_section { print }
+          ' CHANGELOG.md)
+          if [ -z "$(printf '%s' "$SUMMARY" | tr -d '[:space:]')" ]; then
+            echo "CHANGELOG.md has no release notes section for $SECTION"
+            exit 1
+          fi
+
+          {
+            echo 'RELEASE_SUMMARY<<EOF'
+            printf '%s\n' "$SUMMARY"
+            echo 'EOF'
+          } >> "$GITHUB_ENV"
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve image metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag $VERSION is not a semantic version tag (for example, v0.1.0)"
+            exit 1
+          fi
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+ ]]
+          {
+            echo "minor=${BASH_REMATCH[0]}"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+          tags: |
+            ${{ env.DOCKER_IMAGE }}:${{ github.sha }}
+            ${{ env.DOCKER_IMAGE }}:${{ github.ref_name }}
+            ${{ env.DOCKER_IMAGE }}:${{ steps.meta.outputs.minor }}
+            ${{ env.DOCKER_IMAGE }}:latest

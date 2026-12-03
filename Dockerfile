@@ -7,6 +7,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
+
 # No cgo: the Opus codec (github.com/godeps/opus) runs the codec as WebAssembly
 # through wazero, a pure-Go runtime, so there is no libopus to link against.
 # This yields a statically linked binary and keeps libopus out of both stages.
