@@ -15,4 +15,4 @@
 | [架构](./architecture.zh-CN.md) | 媒体流转、为什么用 Go、包结构 |
 | [路线图 / TODO](./roadmap.zh-CN.md) | **尚未实现**部分的清单，按领域分组 |
 
-部署到 AWS EC2：[`infrastructure/aws/ec2`](../infrastructure/aws/ec2/)。参与贡献：[CONTRIBUTING.md](../CONTRIBUTING.md)。安全：[SECURITY.md](../SECURITY.md)。
+部署到 Vultr（多区域）：[`infrastructure/vultr/instances`](../infrastructure/vultr/instances/)。部署到 AWS EC2：[`infrastructure/aws/ec2`](../infrastructure/aws/ec2/)。参与贡献：[CONTRIBUTING.md](../CONTRIBUTING.md)。安全：[SECURITY.md](../SECURITY.md)。

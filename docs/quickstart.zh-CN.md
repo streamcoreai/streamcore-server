@@ -6,7 +6,7 @@
 
 ## 前置条件
 
-使用 Docker：只需 Docker。本地开发没有 Compose 文件 —— Compose 仅用于 [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/) 中的 EC2 部署。
+使用 Docker：只需 Docker。本地开发没有 Compose 文件 —— Compose 仅用于 [`infrastructure/vultr/instances`](../infrastructure/vultr/instances/) 和 [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/) 中的云端部署。
 
 本地开发：
 
@@ -44,7 +44,7 @@ docker run --rm \
   streamcore-server
 ```
 
-在 Linux 上，建议用 `--network host` 而不是发布这一整段端口：Docker 会为每个发布的端口启动一个用户态代理，一万个 UDP 端口会让容器启动变慢，并给每个中转包多加一跳。EC2 部署使用 `network_mode: host` 正是这个原因。
+在 Linux 上，建议用 `--network host` 而不是发布这一整段端口：Docker 会为每个发布的端口启动一个用户态代理，一万个 UDP 端口会让容器启动变慢，并给每个中转包多加一跳。Vultr 和 EC2 部署使用 `network_mode: host` 正是这个原因。
 
 ## 接入一个客户端
 
