@@ -141,37 +141,40 @@ resource "vultr_instance" "voiceagent" {
   }
 }
 
-# ── DNS ──────────────────────────────────────────────────────────────────────
-# var.domain is hosted as its own zone on Vultr DNS. It only takes effect once
-# the parent zone delegates it with NS records for ns1.vultr.com and
-# ns2.vultr.com; until then these records exist but nothing resolves them.
+# ── DNS (only when the whole zone lives on Vultr) ────────────────────────────
+# Vultr DNS refuses to host a subdomain as its own zone, so this cannot be
+# pointed at voice.streamcore.ai alone. It is off unless var.dns_zone names a
+# registrable domain whose nameservers are Vultr's.
 
 locals {
+  dns_enabled = var.dns_zone != ""
+  # "voice" for voice.streamcore.ai in streamcore.ai; empty when they match.
+  dns_prefix = trimsuffix(trimsuffix(var.domain, var.dns_zone), ".")
   # apex is a region key, a literal IP, or empty for no record.
   apex_ip = var.apex == "" ? "" : try(vultr_reserved_ip.voiceagent[var.apex].subnet, var.apex)
 }
 
 resource "vultr_dns_domain" "voiceagent" {
-  count = var.manage_dns ? 1 : 0
+  count = local.dns_enabled ? 1 : 0
 
-  domain = var.domain
+  domain = var.dns_zone
 }
 
 resource "vultr_dns_record" "region" {
-  for_each = var.manage_dns ? var.regions : {}
+  for_each = local.dns_enabled ? var.regions : {}
 
   domain = vultr_dns_domain.voiceagent[0].id
-  name   = each.key
+  name   = local.dns_prefix == "" ? each.key : "${each.key}.${local.dns_prefix}"
   type   = "A"
   data   = vultr_reserved_ip.voiceagent[each.key].subnet
   ttl    = 300
 }
 
 resource "vultr_dns_record" "apex" {
-  count = var.manage_dns && var.apex != "" ? 1 : 0
+  count = local.dns_enabled && var.apex != "" ? 1 : 0
 
   domain = vultr_dns_domain.voiceagent[0].id
-  name   = ""
+  name   = local.dns_prefix
   type   = "A"
   data   = local.apex_ip
   ttl    = 300

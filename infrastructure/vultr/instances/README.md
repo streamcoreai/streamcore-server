@@ -8,7 +8,6 @@ Deploy the VoiceAgent server to Vultr Cloud Compute in three regions, each with 
 
 - **One instance per region**: New Jersey (`ewr`), Singapore (`sgp`) and Sydney (`syd`) by default
 - **Reserved IPv4** per instance, so the address survives a rebuild
-- **DNS records** on Vultr DNS that follow those IPs
 - **Firewall group** shared by all instances: `22` (SSH), `80`/`443` (HTTP/HTTPS), `3478` + `50000-60000` (WebRTC)
 - **Caddy** reverse proxy with automatic HTTPS (Let's Encrypt)
 - **Docker Compose** running Caddy and the VoiceAgent server (with built-in STUN/TURN)
@@ -56,32 +55,19 @@ Terraform prints each region's reserved IP, hostname and SSH command, plus the D
 
 To change where the servers run, edit `regions`. The key (`us`, `ap`, `au`) becomes the subdomain and the name of the GitHub environment; `region` is a Vultr region ID such as `lhr` (London), `nrt` (Tokyo) or `lax` (Los Angeles). A region can carry its own `plan` if one location needs a bigger box.
 
-## Step 4: Delegate the Domain to Vultr DNS
+## Step 4: Point Your Domains
 
-Terraform hosts `voice.streamcore.ai` as a zone on Vultr DNS and keeps one A record per region pointed at its reserved IP. If an IP ever changes, the next `terraform apply` updates the record.
+Create one DNS **A record** per region at your DNS host, using the IPs from the `dns_records` output:
 
-Vultr only answers for the zone once the parent domain hands it over. This is a one-time change at whoever hosts DNS for `streamcore.ai`:
+```
+us.voice.streamcore.ai  →  A  →  <US_IP>
+ap.voice.streamcore.ai  →  A  →  <AP_IP>
+au.voice.streamcore.ai  →  A  →  <AU_IP>
+```
 
-1. If `voice.streamcore.ai` itself is in use today, set `apex` in `terraform.tfvars` to its current IP and apply. Delegating moves that name to Vultr too, so the record has to exist there first.
-2. Check Vultr is serving the records:
+These are reserved IPs. They stay the same when an instance is rebuilt or resized, so the records are a one-time job. Caddy needs DNS to resolve before it can provision the HTTPS certificate.
 
-   ```bash
-   dig +short us.voice.streamcore.ai @ns1.vultr.com
-   dig +short ap.voice.streamcore.ai @ns1.vultr.com
-   dig +short au.voice.streamcore.ai @ns1.vultr.com
-   dig +short voice.streamcore.ai @ns1.vultr.com
-   ```
-
-3. At the parent zone, delete the existing `voice` A record and add two NS records in its place:
-
-   ```
-   voice  →  NS  →  ns1.vultr.com
-   voice  →  NS  →  ns2.vultr.com
-   ```
-
-Caddy needs DNS to resolve before it can provision the HTTPS certificate.
-
-To keep DNS where it is, set `manage_dns = false` and create the A records from the `dns_records` output by hand.
+Terraform can manage the records instead, but only if the whole domain is hosted on Vultr DNS: Vultr refuses a subdomain such as `voice.streamcore.ai` as a zone of its own. If the domain's nameservers are `ns1.vultr.com` and `ns2.vultr.com`, set `dns_zone = "streamcore.ai"` and Terraform keeps the region records, and optionally `voice.streamcore.ai` itself through `apex`, on the reserved IPs.
 
 ## Step 5: Verify the Instances
 
@@ -167,7 +153,7 @@ The EC2 setup in [`infrastructure/aws/ec2`](../../aws/ec2/) and its `deploy-ec2.
 To hand an existing hostname such as `voice.streamcore.ai` to one of the Vultr regions:
 
 1. Set that region's `DOMAIN` secret to both names, comma-separated: `us.voice.streamcore.ai, voice.streamcore.ai`.
-2. Set `apex = "us"` in `terraform.tfvars` and apply. The name now points at that region.
+2. Change the `voice.streamcore.ai` A record to that region's reserved IP.
 3. Re-run the Vultr workflow so Caddy serves and certifies both names. It can only get the second certificate once the name resolves to the box.
 
 Once nothing points at EC2 any more, run `terraform destroy` in `infrastructure/aws/ec2` and delete `deploy-ec2.yml`.
@@ -199,13 +185,13 @@ Instances are billed while they exist, including when stopped. To stop paying fo
 terraform destroy
 ```
 
-This removes the instances, reserved IPs, firewall group, SSH key and the DNS zone. Remove the NS records at the parent zone as well.
+This removes the instances, reserved IPs, firewall group and SSH key. Delete the A records at your DNS host as well.
 
 ## File Structure
 
 ```
 infrastructure/vultr/instances/
-  main.tf                  # Instances, reserved IPs, firewall group, SSH key, DNS
+  main.tf                  # Instances, reserved IPs, firewall group, SSH key, optional DNS
   variables.tf             # Input variables
   outputs.tf               # Per-region IP, hostname, SSH command, DNS records
   terraform.tfvars.example # Example variable values

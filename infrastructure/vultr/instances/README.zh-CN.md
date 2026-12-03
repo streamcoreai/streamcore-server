@@ -8,7 +8,6 @@
 
 - **每个区域一台实例**：默认是新泽西（`ewr`）、新加坡（`sgp`）和悉尼（`syd`）
 - 每台实例一个**保留 IPv4**，重建实例后地址不变
-- Vultr DNS 上跟随这些 IP 的 **DNS 记录**
 - 所有实例共用的**防火墙组**：`22`（SSH）、`80`/`443`（HTTP/HTTPS）、`3478` + `50000-60000`（WebRTC）
 - **Caddy** 反向代理，自动 HTTPS（Let's Encrypt）
 - **Docker Compose** 运行 Caddy 和 VoiceAgent 服务器（内置 STUN/TURN）
@@ -56,32 +55,19 @@ Terraform 会输出每个区域的保留 IP、主机名和 SSH 命令，以及�
 
 要调整服务器所在的位置，修改 `regions`。键（`us`、`ap`、`au`）会成为子域名和 GitHub environment 的名字；`region` 是 Vultr 区域 ID，例如 `lhr`（伦敦）、`nrt`（东京）或 `lax`（洛杉矶）。如果某个地点需要更大的机器，可以给该区域单独设置 `plan`。
 
-## 第 4 步：把域名委派给 Vultr DNS
+## 第 4 步：配置域名解析
 
-Terraform 会把 `voice.streamcore.ai` 作为一个 zone 托管在 Vultr DNS 上，并为每个区域维护一条指向其保留 IP 的 A 记录。如果某个 IP 变了，下一次 `terraform apply` 会更新记录。
+按 `dns_records` 输出中的 IP，在你的 DNS 服务商处为每个区域创建一条 **A 记录**：
 
-只有父域名把这个 zone 交出来之后，Vultr 才会对外应答。这是在 `streamcore.ai` 的 DNS 托管方做的一次性修改：
+```
+us.voice.streamcore.ai  →  A  →  <US_IP>
+ap.voice.streamcore.ai  →  A  →  <AP_IP>
+au.voice.streamcore.ai  →  A  →  <AU_IP>
+```
 
-1. 如果 `voice.streamcore.ai` 本身目前在使用，先在 `terraform.tfvars` 中把 `apex` 设为它当前的 IP 并 apply。委派会把这个名字也移到 Vultr，所以记录必须先在那边存在。
-2. 确认 Vultr 已经在提供这些记录：
+这些是保留 IP，重建实例或调整规格后都不会变，所以这些记录只需要创建一次。Caddy 需要 DNS 生效后才能签发 HTTPS 证书。
 
-   ```bash
-   dig +short us.voice.streamcore.ai @ns1.vultr.com
-   dig +short ap.voice.streamcore.ai @ns1.vultr.com
-   dig +short au.voice.streamcore.ai @ns1.vultr.com
-   dig +short voice.streamcore.ai @ns1.vultr.com
-   ```
-
-3. 在父 zone 中删除现有的 `voice` A 记录，并在原位置添加两条 NS 记录：
-
-   ```
-   voice  →  NS  →  ns1.vultr.com
-   voice  →  NS  →  ns2.vultr.com
-   ```
-
-Caddy 需要 DNS 生效后才能签发 HTTPS 证书。
-
-如果想让 DNS 留在原处，设置 `manage_dns = false`，并按 `dns_records` 输出手动创建 A 记录。
+Terraform 也可以代为管理这些记录，但前提是整个域名都托管在 Vultr DNS 上：Vultr 不接受把 `voice.streamcore.ai` 这样的子域名单独作为一个 zone。如果域名的 nameserver 是 `ns1.vultr.com` 和 `ns2.vultr.com`，设置 `dns_zone = "streamcore.ai"`，Terraform 就会让各区域的记录（以及通过 `apex` 可选地让 `voice.streamcore.ai` 本身）始终指向保留 IP。
 
 ## 第 5 步：检查实例
 
@@ -167,7 +153,7 @@ curl https://us.voice.streamcore.ai/version
 要把已有的主机名（例如 `voice.streamcore.ai`）交给某个 Vultr 区域：
 
 1. 把该区域的 `DOMAIN` secret 设为两个名字，用逗号分隔：`us.voice.streamcore.ai, voice.streamcore.ai`。
-2. 在 `terraform.tfvars` 中设置 `apex = "us"` 并 apply。这个名字现在指向该区域。
+2. 把 `voice.streamcore.ai` 的 A 记录改为该区域的保留 IP。
 3. 重新运行 Vultr 工作流，让 Caddy 同时为两个名字提供服务并签发证书。只有当该名字解析到这台机器后，第二张证书才能签发。
 
 当没有任何流量指向 EC2 后，在 `infrastructure/aws/ec2` 中运行 `terraform destroy`，并删除 `deploy-ec2.yml`。
@@ -199,13 +185,13 @@ curl https://us.voice.streamcore.ai/version
 terraform destroy
 ```
 
-这会删除实例、保留 IP、防火墙组、SSH 密钥和 DNS zone。同时请删除父 zone 中的 NS 记录。
+这会删除实例、保留 IP、防火墙组和 SSH 密钥。同时请删除 DNS 服务商处的 A 记录。
 
 ## 文件结构
 
 ```
 infrastructure/vultr/instances/
-  main.tf                  # 实例、保留 IP、防火墙组、SSH 密钥、DNS
+  main.tf                  # 实例、保留 IP、防火墙组、SSH 密钥、可选的 DNS
   variables.tf             # 输入变量
   outputs.tf               # 各区域的 IP、主机名、SSH 命令、DNS 记录
   terraform.tfvars.example # 变量示例

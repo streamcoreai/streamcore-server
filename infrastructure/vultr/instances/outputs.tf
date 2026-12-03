@@ -13,13 +13,8 @@ output "servers" {
   }
 }
 
-output "dns_delegation" {
-  description = "Add these NS records for var.domain at the parent zone's DNS host so Vultr DNS answers for it"
-  value       = var.manage_dns ? ["NS record: ${var.domain} -> ns1.vultr.com", "NS record: ${var.domain} -> ns2.vultr.com"] : []
-}
-
 output "dns_records" {
-  description = "A records per region. Managed here when manage_dns is on; otherwise create them by hand before the first deploy"
+  description = "A records per region. Managed here when dns_zone is set; otherwise create them at your DNS host before the first deploy"
   value = [
     for key, ip in vultr_reserved_ip.voiceagent : "A record: ${key}.${var.domain} -> ${ip.subnet}"
   ]

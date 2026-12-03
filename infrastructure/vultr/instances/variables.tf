@@ -40,14 +40,19 @@ variable "domain" {
   default     = "voice.streamcore.ai"
 }
 
-variable "manage_dns" {
-  description = "Host var.domain as a zone on Vultr DNS and keep one A record per region pointed at its reserved IP"
-  type        = bool
-  default     = true
+variable "dns_zone" {
+  description = "Registrable domain (e.g. \"streamcore.ai\") to host on Vultr DNS, with an A record per region kept on its reserved IP. Vultr does not accept subdomains as zones. Empty leaves DNS to you."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.dns_zone == "" || var.domain == var.dns_zone || endswith(var.domain, ".${var.dns_zone}")
+    error_message = "domain must be dns_zone or a name inside it."
+  }
 }
 
 variable "apex" {
-  description = "Where var.domain itself points: a region key (e.g. \"us\"), a literal IPv4 address, or empty for no record. Delegating the zone moves this name to Vultr DNS too, so set it before delegating if the name is in use."
+  description = "With dns_zone set, where var.domain itself points: a region key (e.g. \"us\"), a literal IPv4 address, or empty for no record."
   type        = string
   default     = ""
 }
