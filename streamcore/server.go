@@ -192,7 +192,7 @@ func (s *Server) Close() {
 		s.sessions.CloseAll()
 	}
 	if s.turn != nil {
-		s.turn.Close()
+		_ = s.turn.Close()
 		s.turn = nil
 	}
 	// After CloseAll, which is what produces the last end events.
@@ -250,7 +250,7 @@ func startDebugServer(cfg config.DebugConfig) (*http.Server, error) {
 		// checkLoopbackBind and the bind itself.
 		addr, ok := listener.Addr().(*net.TCPAddr)
 		if !ok || !addr.IP.IsLoopback() {
-			listener.Close()
+			_ = listener.Close()
 			return nil, fmt.Errorf("bind %q resolves to a non-loopback address; set debug.allow_public = true to acknowledge public pprof exposure", cfg.Bind)
 		}
 	}
@@ -388,7 +388,7 @@ func tokenHandler(secret, apiKey string) http.HandlerFunc {
 			SingleUse    bool   `json:"single_use"`
 		}
 		if r.Body != nil {
-			json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+			_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		}
 
 		now := time.Now()
@@ -415,7 +415,8 @@ func tokenHandler(secret, apiKey string) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"token": signed})
+		// A failure here is the client hanging up mid-response.
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": signed})
 	}
 }
 
