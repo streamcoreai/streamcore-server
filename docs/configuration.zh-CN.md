@@ -13,6 +13,13 @@ port = "8080"
 # api_key = ""         # Required to call POST /token when set
 # session_grace_ms = 30000  # Grace period before a session with no peers is reaped (allows ICE restart / redial)
 # max_sessions = 0     # Global cap on live sessions; past it POST /whip returns 503 + Retry-After. 0 = unlimited
+# max_session_ms = 0   # Close every session this long after it opens. 0 = no limit
+
+[hooks]
+# session_url = ""     # POSTed to before each new session; the reply can refuse the caller or shape the session
+# events_url = ""      # Receives a POST when a session starts and when it ends
+# api_key = ""         # Sent to both as Authorization: Bearer <key>
+# timeout_ms = 3000    # A session_url that does not answer in time refuses the caller
 
 [plugins]
 directory = "./plugins"
@@ -188,6 +195,8 @@ voice = "kokoro_af_heart"            # Prefix picks the vocoder: kokoro_, piper_
 - 未设置 `server.public_ip` 和 `server.turn_secret` 时，peer 会向 Google 公共 STUN 服务获取 server-reflexive 候选。只有在用户可能需要它时，WHIP 应答才会等它：如果 offer 里有回环 host 候选、与服务器相同的公网地址，或同网段的 host 候选且没有指向别处的 reflexive 地址（另一个网络可能使用相同的私有网段），就立即带 host 候选应答（在某些地区 STUN 往返约 550 ms）。
 - `server.public_ip` 加上 `server.turn_secret` 会启用内置的 Pion STUN/TURN 服务，取代外部 coturn 容器。TURN 监听 UDP 与 TCP 3478，并在 UDP 50001–60000 上中转媒体。
 - `server.max_sessions` 用于限制分布式客户端的破坏半径：按 IP 的限流做不到这一点，而每个会话都在消耗 CPU 和服务商费用。超过上限后 `POST /whip` 返回 503 并带 `Retry-After`；会话恢复（resume）不受限制，因为它重新接入的会话已被计数。请按单实例实际能承载的量来设置。
+- `server.max_session_ms` 会在每个会话建立后经过这么长时间将其关闭，无论是否仍有人在说话。会话恢复接入的是同一个会话，不会重新计时；到达时限后的重拨会以 403 被拒绝。`POST /token` 签发的 token 可以带上更短的时限，也可以设为一次性；见[协议参考 → 计量会话](./protocol.zh-CN.md#计量会话)。
+- `[hooks]` 把按会话的决定交给你自己的后端：每通通话的提示词、音色、插件与时长上限，以及通话开始与结束时的事件。见[会话钩子与嵌入](./session-hooks.zh-CN.md)。
 - `plugins.directory` 是插件与技能加载的必要条件；不设置则跳过发现流程。
 - `plugins.config.<name>` 会在启动时交给对应插件，因此插件的凭证放在这个文件里，而不是放在源码旁边的 dotenv 中。名字里含点号时需要加引号：`[plugins.config."weather.get"]`。其中两个键由服务端自己读取而不透传——`enabled` 可以在不删除插件的前提下关掉它，`timeout_ms` 覆盖清单里的设置。
 - `display.*`、`github.*` 与 `codex.*` 配置的功能现在都以插件形式发布——分别是 `display-projector`、`github` 和 `codex`。服务端会把每个段落转发给对应插件，因此现有部署无需改动即可继续工作；迁移时显式写出的 `[plugins.config.<name>]` 优先。GitHub 与 Codex 是两个独立插件，各自独立启用，这也正是这两个配置段一直以来的含义。
@@ -236,6 +245,7 @@ voice = "kokoro_af_heart"            # Prefix picks the vocoder: kokoro_, piper_
 | `STREAMCORE_JWT_SECRET` | `server.jwt_secret` |
 | `STREAMCORE_API_KEY` | `server.api_key` |
 | `STREAMCORE_AGENT_API_KEY` | `agent.api_key` |
+| `STREAMCORE_HOOKS_API_KEY` | `hooks.api_key` |
 | `DEEPGRAM_API_KEY` | `deepgram.api_key` |
 | `ASSEMBLYAI_API_KEY` | `assemblyai.api_key` |
 | `ALIYUN_API_KEY` | `aliyun.api_key` |

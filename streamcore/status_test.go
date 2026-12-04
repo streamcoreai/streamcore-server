@@ -1,4 +1,4 @@
-package main
+package streamcore
 
 import (
 	"encoding/json"
@@ -456,10 +456,10 @@ func TestProviderAllowlistsMatchTheConstructors(t *testing.T) {
 		file, fn, field string
 		known           map[string]bool
 	}{
-		{"internal/stt/stt.go", "NewClient", "STT", sttProviders},
-		{"internal/llm/llm.go", "NewClient", "LLM", llmProviders},
-		{"internal/tts/client.go", "newProviderClient", "TTS", ttsProviders},
-		{"internal/realtime/realtime.go", "NewClient", "Realtime", realtimeProviders},
+		{"../internal/stt/stt.go", "NewClient", "STT", sttProviders},
+		{"../internal/llm/llm.go", "NewClient", "LLM", llmProviders},
+		{"../internal/tts/client.go", "newProviderClient", "TTS", ttsProviders},
+		{"../internal/realtime/realtime.go", "NewClient", "Realtime", realtimeProviders},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			cases := constructorProviderCases(t, tt.file, tt.fn, tt.field)

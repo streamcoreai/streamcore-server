@@ -118,6 +118,8 @@ Listed so the table above stays honest — unticked items are real gaps today, n
 - [x] **Session resume** — a drop past the point ICE restart can help is recovered by redialling with a single-use token, reattaching to the running conversation. Every SDK runs restart-then-resume as one ladder, so a backgrounded phone rejoins the same conversation
 - [x] **Panic recovery** — a panic in one call's goroutines now ends that call alone: it recovers, logs the stack, and the session is reaped like any other ended call
 - [x] **Session cap** — `server.max_sessions` bounds live sessions globally; past it, `POST /whip` returns 503 with `Retry-After`. Resumes are exempt
+- [x] **Metered sessions** — `server.max_session_ms` ends a session a fixed time after it opens, and `POST /token` can issue tokens with their own limit or good for one session only. See [Protocol](./docs/protocol.md#metered-sessions)
+- [x] **Session hooks and embedding** — a prompt, voice, plugin set and time limit per call, start and end events for metering, and the server importable as a Go package. See [Session hooks](docs/session-hooks.md)
 - [x] **Env-var secrets** — every API key and secret can come from the environment (`OPENAI_API_KEY`, `STREAMCORE_JWT_SECRET`, …) instead of `config.toml`. See [Configuration](./docs/configuration.md#secrets-from-environment-variables)
 - [ ] **Metrics export** — `/health` and timing events exist, no Prometheus/OpenTelemetry
 - [ ] **Structured logging** — `log.Printf` text today, no JSON logs carrying `session_id`

@@ -12,6 +12,7 @@
 | [服务商](./providers.zh-CN.md) | STT / LLM / TTS 选项、Grok 语音到语音、MiniMax、本地 VibeVoice |
 | [配置](./configuration.zh-CN.md) | 完整带注释的 `config.toml` 参考 |
 | [协议](./protocol.zh-CN.md) | WHIP 信令、DataChannel 事件、鉴权 |
+| [会话钩子与嵌入](./session-hooks.zh-CN.md) | 按通话设置提示词、音色、插件与时长上限；用于计量的开始与结束事件；把服务器作为 Go 包导入 |
 | [架构](./architecture.zh-CN.md) | 媒体流转、为什么用 Go、包结构 |
 | [路线图 / TODO](./roadmap.zh-CN.md) | **尚未实现**部分的清单，按领域分组 |
 

@@ -31,6 +31,7 @@
 
 | Package | Responsibility |
 |---------|----------------|
+| [`streamcore`](../streamcore/) | The server as an importable package: config loading, HTTP routes, tokens, session hooks. `main.go` is a few lines around it |
 | [`internal/signaling`](../internal/signaling/) | WHIP handler, SDP exchange, session URLs |
 | [`internal/peer`](../internal/peer/) | Pion peer connection, tracks, DataChannel |
 | [`internal/session`](../internal/session/) | Session manager, multi-peer lifecycle |
