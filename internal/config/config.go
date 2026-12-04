@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Server     ServerConfig     `toml:"server"`
 	Debug      DebugConfig      `toml:"debug"`
+	Hooks      HooksConfig      `toml:"hooks"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Display    DisplayConfig    `toml:"display"`
 	GitHub     GitHubConfig     `toml:"github"`
@@ -48,6 +49,23 @@ type Config struct {
 	MiMo       MiMoConfig       `toml:"mimo"`
 	Pgvector   PgvectorConfig   `toml:"pgvector"`
 	Supabase   SupabaseConfig   `toml:"supabase"`
+}
+
+// HooksConfig points the server at a backend that decides how each session
+// runs and hears when sessions start and end. It is the config-file form of
+// the hooks a Go program embedding the server sets in code.
+type HooksConfig struct {
+	// SessionURL is POSTed to before each new session. The reply may refuse
+	// the caller, cap the session's length, choose its plugins and skills,
+	// and overlay its configuration.
+	SessionURL string `toml:"session_url"`
+	// EventsURL receives a POST when a session starts and when it ends.
+	EventsURL string `toml:"events_url"`
+	// APIKey is sent to both as "Authorization: Bearer <key>".
+	APIKey string `toml:"api_key"`
+	// TimeoutMs bounds each request. A session_url that does not answer in
+	// time refuses the caller. Default 3000.
+	TimeoutMs int `toml:"timeout_ms"`
 }
 
 type DebugConfig struct {
@@ -230,6 +248,12 @@ type ServerConfig struct {
 	// conversation. Too short and a network handover costs the call; too long
 	// and abandoned sessions pile up. Defaults to 30000.
 	SessionGraceMs int `toml:"session_grace_ms"`
+
+	// MaxSessionMs closes a session this long after it opened, however active
+	// it is. A resume reattaches to the same session and so does not restart
+	// the clock. A token may carry a shorter limit of its own. Zero (the
+	// default) means no limit.
+	MaxSessionMs int `toml:"max_session_ms"`
 }
 
 // RealtimeConfig selects a speech-to-speech provider. When Provider is set,
@@ -833,6 +857,7 @@ var envOverrides = []struct {
 	{"STREAMCORE_JWT_SECRET", func(c *Config) *string { return &c.Server.JWTSecret }},
 	{"STREAMCORE_API_KEY", func(c *Config) *string { return &c.Server.APIKey }},
 	{"STREAMCORE_AGENT_API_KEY", func(c *Config) *string { return &c.Agent.APIKey }},
+	{"STREAMCORE_HOOKS_API_KEY", func(c *Config) *string { return &c.Hooks.APIKey }},
 	{"DEEPGRAM_API_KEY", func(c *Config) *string { return &c.Deepgram.APIKey }},
 	{"ASSEMBLYAI_API_KEY", func(c *Config) *string { return &c.AssemblyAI.APIKey }},
 	{"ALIYUN_API_KEY", func(c *Config) *string { return &c.Aliyun.APIKey }},

@@ -15,6 +15,8 @@
 - [x] **会话恢复。** 一旦连接进入 `failed`，ICE 重启就无能为力了 —— peer 已被关闭，没有什么可重启的。此时携带一次性令牌重拨即可重新挂接到进行中的对话，保留 LLM 历史、转写记录与滚动摘要，并跳过开场白。各 SDK 会把「先重启、后恢复」作为同一个阶梯执行；Python 只有恢复这一半，因为 aiortc 没有 ICE restart 原语（`createOffer()` 不接受参数，aioice 的凭据在构造时即固定），也没有可供触发的 `disconnected` 状态。见[协议参考 → 恢复阶梯](./protocol.zh-CN.md#恢复阶梯)。
 - [x] **Panic 恢复。** 任何一个会话的流水线 goroutine 发生 panic，不再连带整个进程与所有进行中的通话一起崩溃。每个流水线 goroutine 都会 recover、记录调用栈，并只取消自己的流水线；随后 peer 被关闭，会话像任何正常结束的通话一样被回收。尽力而为的 goroutine（开场白、滚动摘要、RAG 预取、思考音效）recover 后通话继续，不受影响。
 - [x] **会话上限。** `server.max_sessions` 在按 IP 限流之上全局限制活跃会话数。超过上限后 `POST /whip` 返回 503 并带 `Retry-After`；会话恢复不受限制，因为它重新接入的会话已被计数。默认为 0（不限制）。见[配置参考](./configuration.zh-CN.md)。
+- [x] **计量会话。** `server.max_session_ms` 在会话建立后经过固定时间将其关闭，`POST /token` 可以签发时限更短的 token，或只能建立一个会话的 token。到达时限后的重拨会被拒绝，因此 SDK 的自动恢复无法把一个计量会话变成多个。见[协议参考 → 计量会话](./protocol.zh-CN.md#计量会话)。
+- [x] **会话钩子与嵌入。** 后端可以按通话决定会话如何运行（提示词、服务商、音色、插件、技能、时长上限），可以拒绝来电者，并接收带时长的开始与结束事件；方式是在 `[hooks]` 中填两个 URL，或导入 `streamcore` 包。见[会话钩子与嵌入](./session-hooks.zh-CN.md)。
 - [x] **环境变量注入密钥。** 所有密钥都可以通过环境变量注入（`OPENAI_API_KEY`、`DEEPGRAM_API_KEY`、`STREAMCORE_JWT_SECRET` 等），而不必写进 `config.toml`，让密钥不进入镜像与文件。已设置的环境变量覆盖文件中的值，覆盖只按变量名记录日志、绝不记录值。见[配置参考 → 用环境变量注入密钥](./configuration.zh-CN.md#用环境变量注入密钥)。
 - [ ] **指标与可观测性。** 已有 `/health` 与 DataChannel 时延事件，但没有 Prometheus/OpenTelemetry 导出。
 - [ ] **结构化日志。** 现在全部是 `log.Printf` 文本。生产环境需要每行携带 `session_id` 的 JSON 日志 —— 用 `log/slog` 配合会话级 logger，可以渐进迁移。

@@ -75,7 +75,7 @@ type Pipeline struct {
 	realtimeSpeechStoppedAt atomic.Int64
 
 	// Plugins
-	pluginMgr *plugin.Manager
+	pluginMgr plugin.Host
 
 	// reflex fires manifest-declared tools from a partial transcript, ahead of
 	// the model. nil when no loaded manifest asked for it, which is the case
@@ -225,7 +225,7 @@ func New(
 	remoteTrack *webrtc.TrackRemote,
 	localTrack *webrtc.TrackLocalStaticRTP,
 	sendEvent func(interface{}) error,
-	pluginMgr *plugin.Manager,
+	pluginMgr plugin.Host,
 	ragClient rag.Client,
 	opts PeerOptions,
 	conv *ConversationState,

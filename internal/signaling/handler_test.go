@@ -1,10 +1,14 @@
 package signaling
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/streamcoreai/streamcore-server/internal/config"
 	"github.com/streamcoreai/streamcore-server/internal/peer"
@@ -391,5 +395,304 @@ func TestPeerOptionsFromQuery(t *testing.T) {
 			t.Errorf("%q: got %+v, want direction=%q aecAbsent=%v",
 				c.query, got, c.direction, c.aecAbsent)
 		}
+	}
+}
+
+// withGrant stands in for the JWT middleware, which is what puts a verified
+// token's grant on the request.
+func withGrant(h http.HandlerFunc, grant TokenGrant) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(w, r.WithContext(WithTokenGrant(r.Context(), grant)))
+	}
+}
+
+func singleUse(id string) TokenGrant {
+	return TokenGrant{ID: id, Expires: time.Now().Add(time.Hour)}
+}
+
+func TestSingleUseTokenOpensOneSession(t *testing.T) {
+	h, _ := testHandler(t)
+	h = withGrant(h, singleUse("jti-1"))
+
+	if first := postOffer(t, h, ""); first.Code != http.StatusCreated {
+		t.Fatalf("first POST = %d, want 201", first.Code)
+	}
+	if second := postOffer(t, h, ""); second.Code != http.StatusForbidden {
+		t.Fatalf("second POST on the same token = %d, want 403", second.Code)
+	}
+}
+
+// The token is spent on opening the session, not on keeping it.
+func TestSingleUseTokenStillResumesItsOwnSession(t *testing.T) {
+	h, _ := testHandler(t)
+	h = withGrant(h, singleUse("jti-1"))
+
+	first := postOffer(t, h, "")
+	resume := first.Header().Get("X-Resume-Token")
+
+	second := postOffer(t, h, "?resume="+resume)
+	if second.Code != http.StatusCreated {
+		t.Fatalf("resume = %d, want 201: %s", second.Code, second.Body.String())
+	}
+	if got := second.Header().Get("X-Resume-Status"); got != "resumed" {
+		t.Fatalf("X-Resume-Status = %q, want \"resumed\"", got)
+	}
+}
+
+// A resume token that no longer works must not be a way round the limit.
+func TestSingleUseTokenCannotFallBackToANewSession(t *testing.T) {
+	h, _ := testHandler(t)
+	h = withGrant(h, singleUse("jti-1"))
+
+	postOffer(t, h, "")
+	rec := postOffer(t, h, "?resume=stale-token-that-was-never-issued")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}
+
+func TestSingleUseTokenIsNotSpentWhenTheServerIsFull(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Server.MaxSessions = 1
+	h, sm := testHandlerWithConfig(t, cfg)
+
+	occupant := postOffer(t, h, "")
+	limited := withGrant(h, singleUse("jti-1"))
+	if rec := postOffer(t, limited, ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST at capacity = %d, want 503", rec.Code)
+	}
+
+	sm.Remove(strings.TrimPrefix(occupant.Header().Get("Location"), "/whip/"))
+	if rec := postOffer(t, limited, ""); rec.Code != http.StatusCreated {
+		t.Fatalf("retry with the same token = %d, want 201", rec.Code)
+	}
+}
+
+func TestRedialAfterTheTimeLimitIsRefused(t *testing.T) {
+	h, sm := testHandler(t)
+
+	first := postOffer(t, h, "")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first POST = %d, want 201", first.Code)
+	}
+	id := strings.TrimPrefix(first.Header().Get("Location"), "/whip/")
+	resume := first.Header().Get("X-Resume-Token")
+
+	// Started here and not through the token: answering an offer takes longer
+	// than any limit short enough to wait out in a test.
+	sm.LimitSession(sm.Get(id), 10*time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
+	for sm.Get(id) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("session outlived its time limit")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	rec := postOffer(t, h, "?resume="+resume)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("redial after the limit = %d, want 403", rec.Code)
+	}
+}
+
+func TestTokenLimitStartsTheSessionClock(t *testing.T) {
+	h, sm := testHandler(t)
+	limited := withGrant(h, TokenGrant{MaxSession: 10 * time.Millisecond})
+
+	// The limit is shorter than the POST, so the session is gone by the time
+	// the answer comes back.
+	first := postOffer(t, limited, "")
+	id := strings.TrimPrefix(first.Header().Get("Location"), "/whip/")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for sm.Get(id) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the token's limit never closed the session")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSessionWithoutAGrantHasNoLimit(t *testing.T) {
+	h, sm := testHandler(t)
+
+	first := postOffer(t, h, "")
+	id := strings.TrimPrefix(first.Header().Get("Location"), "/whip/")
+
+	time.Sleep(40 * time.Millisecond)
+	if sm.Get(id) == nil {
+		t.Fatal("a session with no limit was closed")
+	}
+}
+
+func TestSessionThatEndsMidOfferGetsNoResumeToken(t *testing.T) {
+	_, sm := testHandler(t)
+	s := sm.GetOrCreate("ended-early")
+	sm.Remove("ended-early")
+
+	if token := sm.IssueResumeToken(s); token != "" {
+		t.Fatalf("issued resume token %q for a session that is already closed", token)
+	}
+}
+
+func hookedHandler(t *testing.T, hooks session.Hooks) (http.HandlerFunc, *session.Manager) {
+	t.Helper()
+	h, sm := testHandler(t)
+	sm.SetHooks(hooks)
+	return h, sm
+}
+
+func TestResolveSeesTheCaller(t *testing.T) {
+	var seen session.Request
+	h, _ := hookedHandler(t, session.Hooks{
+		Resolve: func(_ context.Context, req session.Request) (*session.Setup, error) {
+			seen = req
+			return nil, nil
+		},
+	})
+	identified := func(w http.ResponseWriter, r *http.Request) {
+		ctx := WithResourceID(r.Context(), "user-7")
+		ctx = WithClaims(ctx, map[string]any{"workspace": "acme"})
+		h(w, r.WithContext(ctx))
+	}
+
+	if rec := postOffer(t, identified, "?agent=front-desk"); rec.Code != http.StatusCreated {
+		t.Fatalf("POST = %d, want 201", rec.Code)
+	}
+	if seen.ResourceID != "user-7" || seen.Claims["workspace"] != "acme" || seen.Query.Get("agent") != "front-desk" {
+		t.Fatalf("resolve saw %+v", seen)
+	}
+}
+
+func TestRefusalReachesTheClientAndOpensNothing(t *testing.T) {
+	h, sm := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			return nil, &session.Refusal{Status: http.StatusPaymentRequired, Message: "out of minutes"}
+		},
+	})
+
+	rec := postOffer(t, h, "")
+	if rec.Code != http.StatusPaymentRequired || !strings.Contains(rec.Body.String(), "out of minutes") {
+		t.Fatalf("POST = %d %q, want 402 with the refusal's message", rec.Code, rec.Body.String())
+	}
+	if sm.Count() != 0 {
+		t.Fatal("a refused caller was given a session")
+	}
+}
+
+func TestRefusalWithoutAUsableStatusIsForbidden(t *testing.T) {
+	h, _ := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			return nil, &session.Refusal{Message: "no"}
+		},
+	})
+	if rec := postOffer(t, h, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST = %d, want 403", rec.Code)
+	}
+}
+
+func TestResolveFailureIsNotShownToTheClient(t *testing.T) {
+	h, sm := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			return nil, errors.New("pq: password authentication failed for user billing")
+		},
+	})
+
+	rec := postOffer(t, h, "")
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("POST = %d, want 502", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "password") {
+		t.Fatalf("the hook's own error leaked to the client: %q", rec.Body.String())
+	}
+	if sm.Count() != 0 {
+		t.Fatal("a session was created although its setup failed")
+	}
+}
+
+func TestRefusalDoesNotSpendASingleUseToken(t *testing.T) {
+	refuse := true
+	h, _ := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			if refuse {
+				return nil, &session.Refusal{Status: http.StatusPaymentRequired, Message: "out of minutes"}
+			}
+			return nil, nil
+		},
+	})
+	limited := withGrant(h, singleUse("jti-1"))
+
+	if rec := postOffer(t, limited, ""); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("refused POST = %d, want 402", rec.Code)
+	}
+	refuse = false
+	if rec := postOffer(t, limited, ""); rec.Code != http.StatusCreated {
+		t.Fatalf("retry after topping up = %d, want 201", rec.Code)
+	}
+}
+
+func TestResolveIsNotAskedAgainOnResume(t *testing.T) {
+	asked := 0
+	h, _ := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			asked++
+			return nil, nil
+		},
+	})
+
+	first := postOffer(t, h, "")
+	second := postOffer(t, h, "?resume="+first.Header().Get("X-Resume-Token"))
+	if second.Header().Get("X-Resume-Status") != "resumed" {
+		t.Fatalf("second POST did not resume: %q", second.Header().Get("X-Resume-Status"))
+	}
+	if asked != 1 {
+		t.Fatalf("resolve was asked %d times, want 1", asked)
+	}
+}
+
+func TestSetupLimitStartsTheSessionClock(t *testing.T) {
+	h, sm := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			return &session.Setup{MaxSession: 10 * time.Millisecond}, nil
+		},
+	})
+
+	first := postOffer(t, h, "")
+	id := strings.TrimPrefix(first.Header().Get("Location"), "/whip/")
+	deadline := time.Now().Add(2 * time.Second)
+	for sm.Get(id) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the setup's limit never closed the session")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStartAndEndAreReportedThroughTheHandler(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	note := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+	h, _ := hookedHandler(t, session.Hooks{
+		Resolve: func(context.Context, session.Request) (*session.Setup, error) {
+			return &session.Setup{Metadata: map[string]string{"workspace": "acme"}}, nil
+		},
+		OnStart: func(info session.Info) { note("start:" + info.Metadata["workspace"]) },
+		OnEnd:   func(info session.Info, stats session.Stats) { note("end:" + stats.Reason) },
+	})
+
+	first := postOffer(t, h, "")
+	postOffer(t, h, "?resume="+first.Header().Get("X-Resume-Token"))
+
+	req := httptest.NewRequest(http.MethodDelete, first.Header().Get("Location"), nil)
+	h(httptest.NewRecorder(), req)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(events, " "); got != "start:acme end:hangup" {
+		t.Fatalf("events = %q, want one start and one hangup", got)
 	}
 }

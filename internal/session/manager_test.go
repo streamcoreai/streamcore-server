@@ -385,3 +385,156 @@ func TestResumeKeepsTheRollingSummary(t *testing.T) {
 		t.Fatal("the rolling summary would restart from empty after a resume")
 	}
 }
+
+// waitGone polls until the manager has dropped the session, failing after a
+// second. Limits in these tests are a few milliseconds.
+func waitGone(t *testing.T, m *Manager, id string) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for m.Get(id) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("session %s is still live past its time limit", id)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func limitedManager(maxSessionMs int) *Manager {
+	cfg := &config.Config{}
+	cfg.Server.MaxSessionMs = maxSessionMs
+	return NewManager(cfg, nil, nil)
+}
+
+func TestSessionIsClosedAtTheServerLimit(t *testing.T) {
+	m := limitedManager(10)
+	s := m.GetOrCreate("timed")
+	m.LimitSession(s, 0)
+
+	waitGone(t, m, "timed")
+}
+
+func TestTokenLimitAppliesWhenTheServerHasNone(t *testing.T) {
+	m := limitedManager(0)
+	s := m.GetOrCreate("timed")
+	m.LimitSession(s, 10*time.Millisecond)
+
+	waitGone(t, m, "timed")
+}
+
+func TestShorterTokenLimitWins(t *testing.T) {
+	m := limitedManager(3600_000)
+	s := m.GetOrCreate("timed")
+	m.LimitSession(s, 10*time.Millisecond)
+
+	waitGone(t, m, "timed")
+}
+
+// With no api_key, anyone can mint a token. If it could raise the limit, the
+// operator's setting would be a suggestion.
+func TestTokenCannotLengthenTheServerLimit(t *testing.T) {
+	m := limitedManager(10)
+	s := m.GetOrCreate("timed")
+	m.LimitSession(s, time.Hour)
+
+	waitGone(t, m, "timed")
+}
+
+func TestSessionWithoutALimitHasNoClock(t *testing.T) {
+	m := limitedManager(0)
+	s := m.GetOrCreate("open-ended")
+	m.LimitSession(s, 0)
+
+	if s.expiry != nil {
+		t.Fatal("a session with no limit was given an expiry timer")
+	}
+}
+
+func TestClockIsNotRestartedOnceRunning(t *testing.T) {
+	m := limitedManager(0)
+	s := m.GetOrCreate("timed")
+	m.LimitSession(s, 10*time.Millisecond)
+	m.LimitSession(s, time.Hour)
+
+	waitGone(t, m, "timed")
+}
+
+func TestTimedOutSessionCannotBeResumed(t *testing.T) {
+	m := limitedManager(0)
+	s := m.GetOrCreate("timed")
+	token := m.IssueResumeToken(s)
+	if token == "" {
+		t.Fatal("no resume token issued")
+	}
+	m.LimitSession(s, 10*time.Millisecond)
+	waitGone(t, m, "timed")
+
+	if m.Resume(token) != nil {
+		t.Fatal("resumed a session that had reached its time limit")
+	}
+	if !m.TimedOut(token) {
+		t.Fatal("the timed-out session's resume token was not remembered")
+	}
+	if m.TimedOut("some-other-token") {
+		t.Fatal("an unrelated token was reported as timed out")
+	}
+}
+
+// DELETE got there first: the timer must not report a normal hangup as a
+// timeout.
+func TestDeletedSessionIsNotReportedAsTimedOut(t *testing.T) {
+	m := limitedManager(0)
+	s := m.GetOrCreate("hung-up")
+	token := m.IssueResumeToken(s)
+	m.LimitSession(s, 10*time.Millisecond)
+	m.Remove("hung-up")
+
+	time.Sleep(30 * time.Millisecond)
+	if m.TimedOut(token) {
+		t.Fatal("a deleted session was recorded as timed out")
+	}
+}
+
+func TestSingleUseTokenIsClaimedOnce(t *testing.T) {
+	m := testManager(1000)
+	expires := time.Now().Add(time.Hour)
+
+	if !m.ClaimToken("jti-1", expires) {
+		t.Fatal("first claim was refused")
+	}
+	if m.ClaimToken("jti-1", expires) {
+		t.Fatal("second claim on the same token was allowed")
+	}
+	if !m.ClaimToken("jti-2", expires) {
+		t.Fatal("a different token was refused")
+	}
+}
+
+func TestReleasedTokenCanBeClaimedAgain(t *testing.T) {
+	m := testManager(1000)
+	m.ClaimToken("jti-1", time.Now().Add(time.Hour))
+	m.ReleaseToken("jti-1")
+
+	if !m.ClaimToken("jti-1", time.Now().Add(time.Hour)) {
+		t.Fatal("a released token could not be claimed")
+	}
+}
+
+func TestReapForgetsUsedTokensOnceTheyExpire(t *testing.T) {
+	m := testManager(1000)
+	now := time.Now()
+	m.ClaimToken("expired", now.Add(-time.Minute))
+	m.ClaimToken("live", now.Add(time.Hour))
+	m.ClaimToken("no-expiry", time.Time{})
+
+	m.reap(now)
+
+	if _, ok := m.usedTokens["expired"]; ok {
+		t.Fatal("an expired token is still remembered")
+	}
+	// Forgetting either of these would let it open a second session.
+	for _, id := range []string{"live", "no-expiry"} {
+		if _, ok := m.usedTokens[id]; !ok {
+			t.Fatalf("token %q was forgotten while it can still verify", id)
+		}
+	}
+}

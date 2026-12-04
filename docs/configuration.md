@@ -13,6 +13,13 @@ port = "8080"
 # api_key = ""         # Required to call POST /token when set
 # session_grace_ms = 30000  # Grace period before a session with no peers is reaped (allows ICE restart / redial)
 # max_sessions = 0     # Global cap on live sessions; past it POST /whip returns 503 + Retry-After. 0 = unlimited
+# max_session_ms = 0   # Close every session this long after it opens. 0 = no limit
+
+[hooks]
+# session_url = ""     # POSTed to before each new session; the reply can refuse the caller or shape the session
+# events_url = ""      # Receives a POST when a session starts and when it ends
+# api_key = ""         # Sent to both as Authorization: Bearer <key>
+# timeout_ms = 3000    # A session_url that does not answer in time refuses the caller
 
 [debug]
 bind = ""                      # Empty disables pprof; use 127.0.0.1:6060 and an SSH tunnel in production
@@ -203,6 +210,8 @@ Notes:
 - Without `server.public_ip` and `server.turn_secret`, peers gather a server-reflexive candidate from Google's public STUN server. A WHIP answer waits for that only when the caller might need it: a caller whose offer shows a loopback host candidate, the same public address as the server, or a same-subnet host candidate with no reflexive address pointing elsewhere (another network can use the same private range), gets an answer with host candidates straight away (the STUN round trip is ~550 ms from some regions).
 - `server.public_ip` plus `server.turn_secret` enables the built-in Pion STUN/TURN server, replacing an external coturn container. TURN listens on UDP and TCP 3478 and relays media on UDP 50001–60000.
 - `server.max_sessions` bounds the blast radius of distributed clients: the per-IP rate limit cannot, and every session burns CPU and provider spend. Past the cap, `POST /whip` returns 503 with `Retry-After`; session resumes are exempt, since they reattach to a session that is already counted. Size it to what one instance can actually serve.
+- `server.max_session_ms` closes every session that long after it opens, whether or not anyone is still talking. A resume reattaches to the same session and does not restart the clock, and a redial after the limit is refused with 403. A token from `POST /token` can carry a shorter limit of its own, and can be made single-use; see [Protocol → Metered sessions](./protocol.md#metered-sessions).
+- `[hooks]` hands per-session decisions to a backend you run: a prompt, voice, plugin set and time limit per call, and an event when each call starts and ends. See [Session hooks and embedding](./session-hooks.md).
 - `debug.bind` enables Go's pprof handlers on a separate listener. Keep it on loopback and reach it through an SSH tunnel. The public server never serves `/debug/pprof/`.
 - `debug.allow_public` is only for network-isolated deployments. There is no authentication on the listener. With `debug.allow_public = true` on a reachable interface, `/debug/pprof/profile?seconds=3600` is an anonymous CPU-pinning DoS, and a heap dump from this server can contain provider API keys, caller audio buffers and transcripts. A non-loopback bind is rejected unless this flag is set.
 - `debug.block_profile_rate` and `debug.mutex_profile_fraction` enable the corresponding runtime profiles while the debug listener is active. Both default to `0` (off); set either to `1` to record every event while diagnosing contention.
@@ -342,6 +351,7 @@ Provider keys use each provider's conventional variable name; secrets owned by t
 | `STREAMCORE_JWT_SECRET` | `server.jwt_secret` |
 | `STREAMCORE_API_KEY` | `server.api_key` |
 | `STREAMCORE_AGENT_API_KEY` | `agent.api_key` |
+| `STREAMCORE_HOOKS_API_KEY` | `hooks.api_key` |
 | `DEEPGRAM_API_KEY` | `deepgram.api_key` |
 | `ASSEMBLYAI_API_KEY` | `assemblyai.api_key` |
 | `ALIYUN_API_KEY` | `aliyun.api_key` |

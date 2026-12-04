@@ -19,9 +19,12 @@ import (
 )
 
 type Session struct {
-	ID        string
-	cfg       *config.Config
-	pluginMgr *plugin.Manager
+	ID  string
+	cfg *config.Config
+	// plugins is the plugin system as this session sees it: the manager
+	// itself, or a view of it narrowed by the session's setup. Nil when the
+	// server has no plugin manager.
+	plugins   plugin.Host
 	ragClient rag.Client
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -57,6 +60,16 @@ type Session struct {
 	// external agent uses it to scope memory to the person; the session ID only
 	// covers this one call.
 	resourceID string
+
+	// expiry fires when the session reaches its time limit. Nil without one.
+	expiry *time.Timer
+
+	// info is filled in when the caller is first answered, and is what the
+	// start and end events carry. announced and finished make each fire once.
+	info      Info
+	metadata  map[string]string
+	announced bool
+	finished  bool
 }
 
 // SetResourceID binds an identity to the session once. Later calls are ignored
@@ -91,10 +104,16 @@ func newResumeToken() (string, error) {
 
 func NewSession(id string, cfg *config.Config, pluginMgr *plugin.Manager, ragClient rag.Client) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
+	// A nil *Manager stored in the interface would not compare equal to nil,
+	// and the pipeline's "no plugins" checks would stop working.
+	var plugins plugin.Host
+	if pluginMgr != nil {
+		plugins = pluginMgr
+	}
 	return &Session{
 		ID:        id,
 		cfg:       cfg,
-		pluginMgr: pluginMgr,
+		plugins:   plugins,
 		ragClient: ragClient,
 		ctx:       ctx,
 		cancel:    cancel,
@@ -168,7 +187,7 @@ func (s *Session) AddPeer(peerID string, opts PeerOptions) (*peer.Peer, error) {
 				return
 			}
 
-			pl, err = pipeline.New(p.Context(), s.cfg, remoteTrack, p.LocalTrack(), p.SendEvent, s.pluginMgr, s.ragClient, opts, conv, resumed)
+			pl, err = pipeline.New(p.Context(), s.cfg, remoteTrack, p.LocalTrack(), p.SendEvent, s.plugins, s.ragClient, opts, conv, resumed)
 			if err != nil {
 				log.Printf("[session:%s] pipeline create error: %v", s.ID, err)
 				p.Close()
@@ -305,6 +324,74 @@ func (s *Session) evictPeers() {
 	}
 }
 
+// apply shapes a session that has not taken a peer yet. base is the server's
+// own configuration, whose [server] section always wins.
+func (s *Session) apply(setup *Setup, base *config.Config, pluginMgr *plugin.Manager) {
+	if setup == nil {
+		return
+	}
+	if setup.Config != nil {
+		cfg := *setup.Config
+		if base != nil {
+			cfg.Server = base.Server
+		}
+		s.cfg = &cfg
+	}
+	if setup.Knowledge != nil {
+		s.ragClient = setup.Knowledge
+	}
+	if pluginMgr != nil {
+		s.plugins = pluginMgr.Scoped(plugin.Scope{
+			Plugins: setup.Plugins,
+			Skills:  setup.Skills,
+			Context: setup.PluginContext,
+		})
+	}
+	s.metadata = setup.Metadata
+}
+
+// markStarted records who the session is for. It reports false on every call
+// after the first.
+func (s *Session) markStarted(req Request) (Info, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.announced {
+		return s.info, false
+	}
+	s.announced = true
+	s.info = Info{
+		ID:         s.ID,
+		ResourceID: s.resourceID,
+		ClientIP:   req.ClientIP,
+		Query:      req.Query,
+		Started:    time.Now(),
+		Metadata:   s.metadata,
+	}
+	return s.info, true
+}
+
+// markEnded reports whether an end event is owed: the session was announced
+// and has not been reported finished before.
+func (s *Session) markEnded() (Info, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.announced || s.finished {
+		return Info{}, false
+	}
+	s.finished = true
+	return s.info, true
+}
+
+// setExpiry arms the time limit. The first call wins, so a resume cannot push
+// the deadline back.
+func (s *Session) setExpiry(d time.Duration, expire func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expiry == nil {
+		s.expiry = time.AfterFunc(d, expire)
+	}
+}
+
 func (s *Session) Close() {
 	s.cancel()
 
@@ -312,6 +399,9 @@ func (s *Session) Close() {
 	// p.Close() calls p.OnClose → s.removePeer which locks s.mu,
 	// so we must NOT hold s.mu while closing peers.
 	s.mu.Lock()
+	if s.expiry != nil {
+		s.expiry.Stop()
+	}
 	peers := make([]*peer.Peer, 0, len(s.peers))
 	for _, p := range s.peers {
 		peers = append(peers, p)

@@ -360,3 +360,29 @@ X-StreamCore-Resource-Id: +14155550123
 The header is consulted **only** when the request carries no signed claim, so it can never override one. It is also absent from the CORS `Access-Control-Allow-Headers` list, which means browsers cannot send it at all — it exists for trusted server-side callers such as [sip-server](../../sip-server/README.md), which sets it to the number a call came from.
 
 Identity is optional throughout. A deployment that asserts none simply omits `resource_id` from agent requests, and the agent falls back to session-scoped memory.
+
+### Metered sessions
+
+A backend that pays for every minute a visitor talks can put limits in the token it hands out:
+
+```json
+{ "resource_id": "user_8891", "max_session_ms": 180000, "single_use": true }
+```
+
+| Field | Effect |
+| --- | --- |
+| `max_session_ms` | The session is closed this long after it opens, however active it is. |
+| `single_use` | The token opens one session. A second `POST /whip` with it returns `403`. |
+
+Both are optional and independent. A resume, an ICE restart and the `DELETE` on a session all still work with a single-use token, because they act on the session it already opened.
+
+`server.max_session_ms` sets the same limit for every session on the server. When both are set the shorter one applies, so a token can tighten the server's limit and never loosen it.
+
+When a session reaches its limit the server closes it. A client that redials with that session's resume token gets `403` and not a new session, so the SDKs' automatic recovery stops there. To the app this looks like a connection that ended, and nothing stops it from starting a new session with a new token, so the limit bounds one session and `single_use` is what bounds a token. Tracking how many tokens a user has been given is the backend's job.
+
+The used-token record is kept in memory per server. Behind several independent servers that share a `jwt_secret`, a single-use token can open one session on each.
+
+### Session hooks
+
+A backend can be asked before each new session and told when each one starts and ends. It can refuse the caller, in which case `POST /whip` answers with the status and message it chose (`403` by default, `402` is the convention for "out of minutes"), or shape the session: its prompt, voice, plugins and time limit. If the backend cannot be reached the caller gets `502`. Neither outcome spends a single-use token. See [Session hooks and embedding](./session-hooks.md).
+

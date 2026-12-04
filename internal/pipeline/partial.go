@@ -87,7 +87,7 @@ type pendingCapture struct {
 	timer   *time.Timer
 }
 
-func newPartialReflex(mgr *plugin.Manager) *partialReflex {
+func newPartialReflex(mgr plugin.Host) *partialReflex {
 	if mgr == nil {
 		return nil
 	}

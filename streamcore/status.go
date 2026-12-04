@@ -1,4 +1,4 @@
-package main
+package streamcore
 
 import (
 	"encoding/json"
@@ -15,19 +15,6 @@ import (
 	"github.com/streamcoreai/streamcore-server/internal/config"
 )
 
-// Build metadata, stamped at link time:
-//
-//	go build -ldflags "-X main.version=v0.1.0 -X main.commit=$(git rev-parse HEAD) -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-//
-// The names are goreleaser's defaults, so a release workflow needs no ldflags
-// of its own. Anything left empty falls back to what the Go toolchain recorded
-// in the binary; see resolveBuildInfo.
-var (
-	version string
-	commit  string
-	date    string
-)
-
 // buildInfo is the body of GET /version.
 type buildInfo struct {
 	Version string `json:"version"`
@@ -36,15 +23,18 @@ type buildInfo struct {
 	Go      string `json:"go"`
 }
 
-// currentBuildInfo resolves the running binary's metadata once; it cannot
-// change while the process lives.
-var currentBuildInfo = sync.OnceValue(func() buildInfo {
+// buildFor resolves the running binary's metadata from what the embedding
+// program was stamped with. Empty fields fall back to the toolchain's record.
+func buildFor(b Build) buildInfo {
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
 		bi = nil
 	}
-	return resolveBuildInfo(version, commit, date, bi)
-})
+	return resolveBuildInfo(b.Version, b.Commit, b.Date, bi)
+}
+
+// currentBuildInfo is buildFor with nothing stamped, resolved once.
+var currentBuildInfo = sync.OnceValue(func() buildInfo { return buildFor(Build{}) })
 
 // resolveBuildInfo prefers the link-time values and falls back to the build
 // info the toolchain embeds, so a plain `go build` or `go install` still says

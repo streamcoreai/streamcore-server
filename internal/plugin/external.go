@@ -113,6 +113,13 @@ func NewExternalPlugin(m Manifest, dir string, sdkDir string) *ExternalPlugin {
 // called before Start, since a plugin can call back the moment it initializes.
 func (p *ExternalPlugin) SetCallbacks(c Callbacks) { p.callbacks = c }
 
+func (p *ExternalPlugin) sessionContext(sessionID string) json.RawMessage {
+	if p.callbacks.SessionContext == nil {
+		return nil
+	}
+	return p.callbacks.SessionContext(sessionID, p.manifest.Name)
+}
+
 // Manifest returns the manifest this plugin was loaded from.
 func (p *ExternalPlugin) Manifest() Manifest { return p.manifest }
 
@@ -274,6 +281,7 @@ func (p *ExternalPlugin) Execute(ctx context.Context, tool, sessionID string, pa
 		Params:    params,
 		Tool:      tool,
 		SessionID: sessionID,
+		Context:   p.sessionContext(sessionID),
 	})
 	if err != nil {
 		return "", err
@@ -341,6 +349,7 @@ func (p *ExternalPlugin) HandleEvent(ctx context.Context, event PluginEvent) ([]
 		Method:    "event",
 		Params:    payload,
 		SessionID: event.SessionID,
+		Context:   p.sessionContext(event.SessionID),
 	})
 	if err != nil {
 		return nil, err

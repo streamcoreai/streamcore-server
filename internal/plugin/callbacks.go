@@ -30,6 +30,10 @@ type Callbacks struct {
 	// an answer in the same corpus the agent uses rather than standing up a
 	// second retrieval stack beside it.
 	Search func(ctx context.Context, sessionID, query string, limit int) ([]string, error)
+
+	// SessionContext is not something a plugin asks for. The host uses it to
+	// attach a scoped session's context to each request it sends.
+	SessionContext func(sessionID, plugin string) json.RawMessage
 }
 
 // CompletionRequest asks the server's own model for a completion, so a plugin

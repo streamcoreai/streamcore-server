@@ -118,6 +118,8 @@ Docker、TURN 端口与生产部署注意事项见[快速开始指南](./docs/qu
 - [x] **会话恢复** —— 对于 ICE 重启已无能为力的断线，可携带一次性令牌重拨并重新挂接到进行中的对话。各 SDK 会把「先重启、后恢复」作为同一个阶梯执行，因此被切到后台的手机也能重新回到同一段对话
 - [x] **Panic 恢复** —— 一个通话的 goroutine 发生 panic 现在只影响该通话：recover、记录调用栈，会话像正常结束的通话一样被回收
 - [x] **会话上限** —— `server.max_sessions` 全局限制活跃会话数；超过后 `POST /whip` 返回 503 并带 `Retry-After`。会话恢复不受限制
+- [x] **计量会话** —— `server.max_session_ms` 在会话建立后经过固定时间将其结束，`POST /token` 可以签发自带时限或只能建立一个会话的 token。见[协议参考](./docs/protocol.zh-CN.md#计量会话)
+- [x] **会话钩子与嵌入** —— 按通话设置提示词、音色、插件与时长上限，提供用于计量的开始与结束事件，服务器可作为 Go 包导入。见[会话钩子](docs/session-hooks.zh-CN.md)
 - [x] **环境变量注入密钥** —— 所有 API key 与密钥都可以从环境变量注入（`OPENAI_API_KEY`、`STREAMCORE_JWT_SECRET` 等），不必写进 `config.toml`。见[配置参考](./docs/configuration.zh-CN.md#用环境变量注入密钥)
 - [ ] **指标导出** —— 有 `/health` 与时延事件，但没有 Prometheus/OpenTelemetry
 - [ ] **结构化日志** —— 现在是 `log.Printf` 文本，没有携带 `session_id` 的 JSON 日志

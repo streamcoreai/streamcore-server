@@ -33,3 +33,19 @@ func resolveResourceID(r *http.Request) string {
 	}
 	return r.Header.Get(ResourceIDHeader)
 }
+
+type claimsKey struct{}
+
+// WithClaims attaches the claims of a token whose signature has already been
+// checked, for the session hooks to read.
+func WithClaims(ctx context.Context, claims map[string]any) context.Context {
+	if len(claims) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, claimsKey{}, claims)
+}
+
+func ClaimsFromContext(ctx context.Context) map[string]any {
+	claims, _ := ctx.Value(claimsKey{}).(map[string]any)
+	return claims
+}

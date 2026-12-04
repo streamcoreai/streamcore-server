@@ -36,9 +36,6 @@ linters:
         path: _test\.go$
       - linters:
           - errcheck
-        path: ^main\.go$
-      - linters:
-          - errcheck
         path: internal/llm/(agent|ollama|openai)\.go$
       - linters:
           - errcheck
