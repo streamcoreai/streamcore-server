@@ -21,6 +21,12 @@ port = "8080"
 # api_key = ""         # Sent to both as Authorization: Bearer <key>
 # timeout_ms = 3000    # A session_url that does not answer in time refuses the caller
 
+[debug]
+bind = ""                      # Empty disables pprof; use 127.0.0.1:6060 and an SSH tunnel in production
+allow_public = false            # Required for a non-loopback bind; only for network-isolated deployments
+block_profile_rate = 0          # 1 records every blocking event; 0 disables block profiling
+mutex_profile_fraction = 0      # 1 records every mutex contention event; 0 disables mutex profiling
+
 [plugins]
 directory = "./plugins"
 
@@ -197,6 +203,9 @@ voice = "kokoro_af_heart"            # Prefix picks the vocoder: kokoro_, piper_
 - `server.max_sessions` 用于限制分布式客户端的破坏半径：按 IP 的限流做不到这一点，而每个会话都在消耗 CPU 和服务商费用。超过上限后 `POST /whip` 返回 503 并带 `Retry-After`；会话恢复（resume）不受限制，因为它重新接入的会话已被计数。请按单实例实际能承载的量来设置。
 - `server.max_session_ms` 会在每个会话建立后经过这么长时间将其关闭，无论是否仍有人在说话。会话恢复接入的是同一个会话，不会重新计时；到达时限后的重拨会以 403 被拒绝。`POST /token` 签发的 token 可以带上更短的时限，也可以设为一次性；见[协议参考 → 计量会话](./protocol.zh-CN.md#计量会话)。
 - `[hooks]` 把按会话的决定交给你自己的后端：每通通话的提示词、音色、插件与时长上限，以及通话开始与结束时的事件。见[会话钩子与嵌入](./session-hooks.zh-CN.md)。
+- `debug.bind` 会在单独的监听端口上启用 Go 的 pprof 处理器。请让它保持在回环地址上，并通过 SSH 隧道访问。公开的服务端永远不会提供 `/debug/pprof/`。
+- `debug.allow_public` 只适用于网络隔离的部署。该监听端口没有任何认证。在可被访问的网卡上设置 `debug.allow_public = true` 时，任何人都可以匿名请求 `/debug/pprof/profile?seconds=3600` 让 CPU 持续被占用（DoS），而且本服务的堆转储可能包含服务商 API key、用户音频缓冲和转写文本。非回环地址的 `bind` 会被拒绝，除非设置了这个开关。
+- `debug.block_profile_rate` 与 `debug.mutex_profile_fraction` 会在 debug 监听端口启用期间开启对应的运行时 profile。两者默认都是 `0`（关闭）；排查锁竞争时，把其中任一项设为 `1` 即可记录每一个事件。
 - `plugins.directory` 是插件与技能加载的必要条件；不设置则跳过发现流程。
 - `plugins.config.<name>` 会在启动时交给对应插件，因此插件的凭证放在这个文件里，而不是放在源码旁边的 dotenv 中。名字里含点号时需要加引号：`[plugins.config."weather.get"]`。其中两个键由服务端自己读取而不透传——`enabled` 可以在不删除插件的前提下关掉它，`timeout_ms` 覆盖清单里的设置。
 - `display.*`、`github.*` 与 `codex.*` 配置的功能现在都以插件形式发布——分别是 `display-projector`、`github` 和 `codex`。服务端会把每个段落转发给对应插件，因此现有部署无需改动即可继续工作；迁移时显式写出的 `[plugins.config.<name>]` 优先。GitHub 与 Codex 是两个独立插件，各自独立启用，这也正是这两个配置段一直以来的含义。
@@ -232,6 +241,14 @@ voice = "kokoro_af_heart"            # Prefix picks the vocoder: kokoro_, piper_
 - **`cartesia.max_concurrency` 应与你套餐的 TTS 并发上限一致。** Cartesia 统计的是进行中的生成数而不是通话数，超限会返回 429。默认值 3 对最小的套餐是安全的，但超过三个同时生成的请求都会排队：在 20 路并发的基准测试中，它让听到问候语的时间翻了一倍多（2.1 秒到 4.6 秒）。请调到你套餐的上限，或设为 `-1` 关闭这道闸门。日志里出现 `[tts:limit] ... queuing request` 说明通话正在等它。
 - `minimax.base_url` 用于选择区域。留空即使用全球端点；中国大陆账号必须指向 `https://api.minimaxi.com/v1`，因为两个平台的 key 不通用。
 - `minimax.model` 必须与你的套餐匹配：Token Plan 的 key（`sk-cp-`）只覆盖 `speech-2.8-hd`，其他模型走按量计费，余额为零时报错 `2056`。
+
+当 `debug.bind = "127.0.0.1:6060"` 时，可以用下面的命令采集对长时间运行的服务器最有用的 profile：
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/heap
+go tool pprof http://localhost:6060/debug/pprof/profile  # 采集 30 秒的 CPU profile
+curl 'http://localhost:6060/debug/pprof/goroutine?debug=2'
+```
 
 ## 用环境变量注入密钥
 
