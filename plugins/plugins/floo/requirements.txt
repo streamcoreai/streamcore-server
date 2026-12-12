@@ -1,0 +1,4 @@
+# streamcore-plugin is the plugin SDK (see plugins/plugins/time-get);
+# floo-sandbox is Floo's sandbox client, which talks to the Floo API.
+streamcore-plugin>=0.2.0
+floo-sandbox>=0.2.0
