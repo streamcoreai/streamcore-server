@@ -83,6 +83,33 @@ Docker, TURN ports, and production notes: [Quick start guide](./docs/quickstart.
 
 Full capability list: [Capabilities](./docs/capabilities.md).
 
+## Performance
+
+We profile the server end to end the way a caller hears it: a harness dials in over WebRTC, speaks recorded sentences, and times the agent's audio as it arrives. Same machine and providers before and after (Deepgram nova-3, gpt-4o-mini, Cartesia sonic-3), one Go process for every call. Figures are p50 / p90.
+
+| | Before | Now |
+|---|---|---|
+| End of speech → first audio, 3 calls | 2,611 / 2,917 ms | **1,562 / 1,830 ms** |
+| End of speech → first audio, 10 calls | 2,409 / 2,587 ms | **1,512 / 1,628 ms** |
+| End of speech → first audio, 20 calls | 2,598 / 3,138 ms | **1,417 / 1,570 ms** |
+| Slowest turn, 20 calls | 4,583 ms | **1,854 ms** |
+| Connect → greeting heard | 1,973 / 1,987 ms | **1,441 / 1,473 ms** |
+| "Stop." → agent silent | 975 ms | **818 ms** |
+| "Actually, tell me about…" → agent silent | 1,731 ms | **851 ms** |
+| Audio gaps over 200 ms, 20 calls | 5 | **0** |
+| "Mm-hmm." while the agent talks | keeps talking | keeps talking |
+
+With background conversation mixed under the caller (three other voices, no noise suppression):
+
+| Background level | | End of speech → first audio | Paused sentences answered twice | Turns taken from the room |
+|---|---|---|---|---|
+| ~20 dB below the caller | Before | 3,982 / 5,945 ms | 5 of 9 | 11 |
+| | Now | **1,566 / 1,818 ms** | **0 of 9** | **3** |
+| ~10 dB below the caller | Before | 3,496 / 5,309 ms | 7 of 9 | 45 |
+| | Now | **1,582 / 1,729 ms** | **0 of 9** | **7** |
+
+Each call costs about 16 MB of memory and 2% of one CPU core. Your numbers will vary with the providers' latency on the day, which accounts for most of each turn.
+
 ## Not built yet
 
 Listed so the table above stays honest — unticked items are real gaps today, not soon-shipping promises. Ticked ones shipped recently and stay listed for a release or two so you can see what moved:
@@ -92,6 +119,8 @@ Listed so the table above stays honest — unticked items are real gaps today, n
 - [x] **Session resume** — a drop past the point ICE restart can help is recovered by redialling with a single-use token, reattaching to the running conversation. Every SDK runs restart-then-resume as one ladder, so a backgrounded phone rejoins the same conversation
 - [x] **Panic recovery** — a panic in one call's goroutines now ends that call alone: it recovers, logs the stack, and the session is reaped like any other ended call
 - [x] **Session cap** — `server.max_sessions` bounds live sessions globally; past it, `POST /whip` returns 503 with `Retry-After`. Resumes are exempt
+- [x] **Metered sessions** — `server.max_session_ms` ends a session a fixed time after it opens, and `POST /token` can issue tokens with their own limit or good for one session only. See [Protocol](./docs/protocol.md#metered-sessions)
+- [x] **Session hooks and embedding** — a prompt, voice, plugin set and time limit per call, start and end events for metering, and the server importable as a Go package. See [Session hooks](docs/session-hooks.md)
 - [x] **Env-var secrets** — every API key and secret can come from the environment (`OPENAI_API_KEY`, `STREAMCORE_JWT_SECRET`, …) instead of `config.toml`. See [Configuration](./docs/configuration.md#secrets-from-environment-variables)
 - [ ] **Metrics export** — `/health` and timing events exist, no Prometheus/OpenTelemetry
 - [ ] **Structured logging** — `log.Printf` text today, no JSON logs carrying `session_id`
@@ -117,6 +146,8 @@ Details and code: [Bring your own agent](./docs/bring-your-own-agent.md) · [Age
 Providers: Deepgram, AssemblyAI, OpenAI, Cartesia, ElevenLabs, MiniMax, Speechify, Telnyx, Ollama, Moonshine (local), VibeVoice (local), xAI Grok Voice (speech-to-speech), pgvector/Supabase for retrieval. See [Providers](./docs/providers.md).
 
 OpenAI STT supports `whisper-1`, `gpt-4o-transcribe`, and `gpt-4o-mini-transcribe` through the independent `openai.stt_model` setting.
+
+OpenAI TTS (`tts.provider = "openai"`) streams `gpt-4o-mini-tts` (or `tts-1` / `tts-1-hd`) through the independent `openai.tts_model` and `openai.tts_voice` settings, so one `[openai] api_key` can drive STT, LLM, and TTS together.
 
 Telnyx STT fronts a dozen engines behind one key (`telnyx.transcription_engine`, default `Deepgram` so barge-in and live captions work out of the box); the in-house `Telnyx` engine is finals-only, so live captions show finals only and barge-in waits out the full backchannel window on VAD alone, and a startup log line says so.
 
@@ -149,13 +180,41 @@ Plugin SDKs: `@streamcore/plugin` and `streamcore-plugin` in [plugin-sdk](https:
 
 ## Sponsors & Supporters
 
-<!-- The public live demo is powered by generous API credits from our sponsors. -->
+Credits from these companies keep the [live demo](https://streamcore.ai) free to try and StreamCore open source. Vultr is StreamCore's cloud infrastructure partner through the Vultr Open Source Credits Program.
 
-<div align="center">
-<!-- Logos will go here once received -->
-</div>
+<table align="center">
+  <tr>
+    <td align="center" width="34%">
+      <a href="https://cartesia.ai">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/cartesia-startups-dark.svg" />
+          <img src="./assets/sponsors/cartesia-startups-light.svg" alt="Cartesia Startups" height="22" />
+        </picture>
+      </a>
+      <br /><sub>Text-to-speech</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://deepgram.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/deepgram-dark.svg" />
+          <img src="./assets/sponsors/deepgram-light.svg" alt="Deepgram" height="28" />
+        </picture>
+      </a>
+      <br /><sub>Speech-to-text</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://www.vultr.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/vultr-dark.svg" />
+          <img src="./assets/sponsors/vultr-light.svg" alt="Vultr" height="44" />
+        </picture>
+      </a>
+      <br /><sub>Cloud infrastructure partner</sub>
+    </td>
+  </tr>
+</table>
 
-Thank you! Interested in sponsoring? Reach out for logo placement on GitHub + demo page.
+Interested in sponsoring? Reach out for logo placement here and on the demo page.
 
 ## Contributing
 

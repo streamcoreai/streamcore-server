@@ -96,7 +96,11 @@ type JSONRPCRequest struct {
 	Params    json.RawMessage `json:"params,omitempty"`
 	Tool      string          `json:"tool,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
-	ID        int64           `json:"id"`
+	// Context is this plugin's share of a scoped session's context: the
+	// account the call is for and whatever credentials go with it. Absent
+	// unless the session was given one.
+	Context json.RawMessage `json:"context,omitempty"`
+	ID      int64           `json:"id"`
 }
 
 // JSONRPCResponse is a plugin's reply. Result is raw so a plugin may answer

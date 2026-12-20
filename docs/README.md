@@ -12,7 +12,8 @@
 | [Providers](./providers.md) | STT / LLM / TTS options, Grok speech-to-speech, MiniMax, local VibeVoice |
 | [Configuration](./configuration.md) | Full annotated `config.toml` reference |
 | [Protocol](./protocol.md) | WHIP signaling, DataChannel events, auth |
+| [Session hooks and embedding](./session-hooks.md) | A prompt, voice, plugin set and time limit per call; start and end events for metering; importing the server as a Go package |
 | [Architecture](./architecture.md) | Media flow, why Go, package layout |
 | [Roadmap / TODO](./roadmap.md) | Checklist of what is **not** built yet, grouped by area |
 
-Deploying on AWS EC2: [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md). Security: [SECURITY.md](../SECURITY.md).
+Deploying on Vultr (multi-region): [`infrastructure/vultr/instances`](../infrastructure/vultr/instances/). Deploying on AWS EC2: [`infrastructure/aws/ec2`](../infrastructure/aws/ec2/). Contributing: [CONTRIBUTING.md](../CONTRIBUTING.md). Security: [SECURITY.md](../SECURITY.md).

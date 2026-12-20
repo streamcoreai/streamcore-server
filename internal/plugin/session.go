@@ -38,6 +38,7 @@ func (m *Manager) UnbindSession(sessionID string) {
 	m.sinkMu.Lock()
 	defer m.sinkMu.Unlock()
 	delete(m.sinks, sessionID)
+	delete(m.sessionContext, sessionID)
 }
 
 func (m *Manager) sink(sessionID string) (SessionSink, error) {
@@ -100,7 +101,8 @@ func (m *Manager) callbacks() Callbacks {
 			}
 			return sink.Emit(ctx, emission)
 		},
-		CallTool: m.CallTool,
+		CallTool:       m.CallTool,
+		SessionContext: m.sessionContextFor,
 		Search: func(ctx context.Context, sessionID, query string, limit int) ([]string, error) {
 			sink, err := m.sink(sessionID)
 			if err != nil {

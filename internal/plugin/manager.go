@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -21,7 +20,11 @@ type Manager struct {
 	mu            sync.RWMutex
 	plugins       map[string]Tool
 	eventHandlers map[string]EventHandler
+	// owners maps a tool to the plugin whose manifest declared it, which is
+	// what a per-session plugin list is checked against.
+	owners        map[string]string
 	hosts         []*ExternalPlugin
+	loaded        map[string]bool // names of plugins that loaded and are enabled
 	skills        []Skill
 	dir           string
 	sdkDir        string // set via PLUGIN_SDK_DIR env var (dev only)
@@ -36,6 +39,10 @@ type Manager struct {
 	// here rather than holding one.
 	sinkMu sync.RWMutex
 	sinks  map[string]SessionSink
+	// sessionContext is what a scoped session's plugins are told about it,
+	// by session id and then plugin name. Guarded by sinkMu, and dropped with
+	// the sink.
+	sessionContext map[string]map[string]json.RawMessage
 
 	closeOnce sync.Once
 }
@@ -52,13 +59,16 @@ func NewManager(pluginDir string) *Manager {
 		}
 	}
 	return &Manager{
-		plugins:       make(map[string]Tool),
-		eventHandlers: make(map[string]EventHandler),
-		dir:           pluginDir,
-		sdkDir:        sdkDir,
-		confirmations: NewConfirmationStore(0),
-		settings:      make(map[string]json.RawMessage),
-		sinks:         make(map[string]SessionSink),
+		plugins:        make(map[string]Tool),
+		eventHandlers:  make(map[string]EventHandler),
+		owners:         make(map[string]string),
+		loaded:         make(map[string]bool),
+		dir:            pluginDir,
+		sdkDir:         sdkDir,
+		confirmations:  NewConfirmationStore(0),
+		settings:       make(map[string]json.RawMessage),
+		sinks:          make(map[string]SessionSink),
+		sessionContext: make(map[string]map[string]json.RawMessage),
 	}
 }
 
@@ -102,7 +112,11 @@ func (m *Manager) LoadAll(ctx context.Context) error {
 
 	m.announceReady(ctx)
 
-	log.Printf("[plugins] loaded %d plugins, %d skills from %s", len(m.plugins), len(m.skills), absDir)
+	m.mu.RLock()
+	pluginCount := len(m.plugins)
+	skillCount := len(m.skills)
+	m.mu.RUnlock()
+	log.Printf("[plugins] loaded %d plugins, %d skills from %s", pluginCount, skillCount, absDir)
 	return nil
 }
 
@@ -201,29 +215,7 @@ func isInternal(tool Tool) bool {
 // its type. All matching handlers run even when one fails; errors are joined so
 // a broken observer cannot suppress the output of a healthy one.
 func (m *Manager) DispatchEvent(ctx context.Context, event PluginEvent) ([]OutboundEvent, error) {
-	m.mu.RLock()
-	handlers := make([]EventHandler, 0, len(m.eventHandlers))
-	for _, handler := range m.eventHandlers {
-		for _, eventType := range handler.Events() {
-			if eventType == event.Type {
-				handlers = append(handlers, handler)
-				break
-			}
-		}
-	}
-	m.mu.RUnlock()
-
-	var outputs []OutboundEvent
-	var errs []error
-	for _, handler := range handlers {
-		out, err := handler.HandleEvent(ctx, event)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		outputs = append(outputs, out...)
-	}
-	return outputs, errors.Join(errs...)
+	return m.dispatchEvent(ctx, event, nil)
 }
 
 // Skills returns all loaded skills.
@@ -236,27 +228,42 @@ func (m *Manager) Skills() []Skill {
 // SkillsPrompt returns the combined skill instructions as a system prompt
 // supplement for the LLM.
 func (m *Manager) SkillsPrompt() string {
+	return skillsPrompt(m.PromptSkills())
+}
+
+// PromptSkills returns the skills SkillsPrompt includes.
+func (m *Manager) PromptSkills() []Skill {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.promptSkillsLocked()
+}
 
-	if len(m.skills) == 0 {
-		return ""
-	}
-
-	var b strings.Builder
-	b.WriteString("\n\n--- Skills ---\n")
+// promptSkillsLocked leaves out skills written for tools that are disabled or
+// failed to load, which would tell the model it can do things it cannot.
+func (m *Manager) promptSkillsLocked() []Skill {
+	var out []Skill
 	for _, s := range m.skills {
-		b.WriteString(fmt.Sprintf("\n## Skill: %s\n", s.Name))
-		if s.Description != "" {
-			b.WriteString(fmt.Sprintf("Description: %s\n", s.Description))
+		if m.skillToolsLoadedLocked(s) {
+			out = append(out, s)
 		}
-		if len(s.Triggers) > 0 {
-			b.WriteString(fmt.Sprintf("Triggers: %s\n", strings.Join(s.Triggers, ", ")))
-		}
-		b.WriteString(s.Content)
-		b.WriteString("\n")
 	}
-	return b.String()
+	return out
+}
+
+// skillToolsLoadedLocked reports whether a skill has something to drive. A
+// skill lists plugin names or tool names ("gmail", "movement.forward"); one
+// match is enough. A skill that lists nothing is plain behaviour and always
+// applies. Callers hold m.mu.
+func (m *Manager) skillToolsLoadedLocked(s Skill) bool {
+	if len(s.Plugins) == 0 {
+		return true
+	}
+	for _, name := range s.Plugins {
+		if _, ok := m.plugins[name]; ok || m.loaded[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // Close stops every plugin process.
@@ -324,6 +331,10 @@ func (m *Manager) loadPlugins(ctx context.Context, dir string) error {
 		manifest.Normalize()
 		if err := m.load(ctx, manifest, pluginDir); err != nil {
 			log.Printf("[plugins] skipping %s: %v", entry.Name(), err)
+		} else if manifest.IsEnabled() {
+			m.mu.Lock()
+			m.loaded[manifest.Name] = true
+			m.mu.Unlock()
 		}
 	}
 
@@ -352,7 +363,7 @@ func (m *Manager) load(ctx context.Context, manifest Manifest, dir string) error
 			if err != nil {
 				return err
 			}
-			m.register(tool)
+			m.register(tool, manifest.Name)
 		}
 		log.Printf("[plugins] loaded: %s (%d dispatch tools, v%d)",
 			manifest.Name, len(manifest.Tools), manifest.Version)
@@ -404,10 +415,12 @@ func (m *Manager) registerHostTools(host *ExternalPlugin, specs []ToolSpec) erro
 	for name, existing := range m.plugins {
 		if owned, ok := existing.(*externalTool); ok && owned.host == host {
 			delete(m.plugins, name)
+			delete(m.owners, name)
 		}
 	}
 	for _, tool := range tools {
 		m.plugins[tool.Name()] = tool
+		m.owners[tool.Name()] = host.manifest.Name
 	}
 	return nil
 }
@@ -445,10 +458,11 @@ func (m *Manager) announceReady(ctx context.Context) {
 	}
 }
 
-func (m *Manager) register(tool Tool) {
+func (m *Manager) register(tool Tool, owner string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.plugins[tool.Name()] = tool
+	m.owners[tool.Name()] = owner
 }
 
 // loadSkills scans the skills directory for SKILL.md files with YAML frontmatter.

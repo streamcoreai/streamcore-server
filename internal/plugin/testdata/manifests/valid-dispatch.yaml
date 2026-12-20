@@ -1,0 +1,15 @@
+name: fixture-alpha
+description: Discovery fixture
+version: 1
+
+tools:
+  - name: alpha.ping
+    description: Ping the fixture client
+    parameters:
+      type: object
+      properties: {}
+    dispatch:
+      topic: fixture.alpha
+      payload:
+        action: ping
+      speak: Ping.

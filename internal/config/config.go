@@ -20,6 +20,7 @@ import (
 type Config struct {
 	Server     ServerConfig     `toml:"server"`
 	Debug      DebugConfig      `toml:"debug"`
+	Hooks      HooksConfig      `toml:"hooks"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Display    DisplayConfig    `toml:"display"`
 	GitHub     GitHubConfig     `toml:"github"`
@@ -48,6 +49,23 @@ type Config struct {
 	MiMo       MiMoConfig       `toml:"mimo"`
 	Pgvector   PgvectorConfig   `toml:"pgvector"`
 	Supabase   SupabaseConfig   `toml:"supabase"`
+}
+
+// HooksConfig points the server at a backend that decides how each session
+// runs and hears when sessions start and end. It is the config-file form of
+// the hooks a Go program embedding the server sets in code.
+type HooksConfig struct {
+	// SessionURL is POSTed to before each new session. The reply may refuse
+	// the caller, cap the session's length, choose its plugins and skills,
+	// and overlay its configuration.
+	SessionURL string `toml:"session_url"`
+	// EventsURL receives a POST when a session starts and when it ends.
+	EventsURL string `toml:"events_url"`
+	// APIKey is sent to both as "Authorization: Bearer <key>".
+	APIKey string `toml:"api_key"`
+	// TimeoutMs bounds each request. A session_url that does not answer in
+	// time refuses the caller. Default 3000.
+	TimeoutMs int `toml:"timeout_ms"`
 }
 
 type DebugConfig struct {
@@ -155,6 +173,13 @@ type PipelineConfig struct {
 	// mid-thought after the transcript went final.
 	UserSpeechQuietMs int `toml:"user_speech_quiet_ms"`
 
+	// BackgroundSpeechDB is how far below the caller's usual level (in dB)
+	// speech is treated as someone else in the room: its transcripts are not
+	// answered and it does not count as the caller still talking. Needs an
+	// STT provider that reports which audio a transcript covers (Deepgram).
+	// Nil means 10; 0 turns it off.
+	BackgroundSpeechDB *float64 `toml:"background_speech_db"`
+
 	// TurnMergeMs is the debounce window for merging consecutive final
 	// transcripts into a single turn. A caller who pauses mid-sentence
 	// ("I want to... um... book a table") otherwise fires two turns and the
@@ -223,6 +248,12 @@ type ServerConfig struct {
 	// conversation. Too short and a network handover costs the call; too long
 	// and abandoned sessions pile up. Defaults to 30000.
 	SessionGraceMs int `toml:"session_grace_ms"`
+
+	// MaxSessionMs closes a session this long after it opened, however active
+	// it is. A resume reattaches to the same session and so does not restart
+	// the clock. A token may carry a shorter limit of its own. Zero (the
+	// default) means no limit.
+	MaxSessionMs int `toml:"max_session_ms"`
 }
 
 // RealtimeConfig selects a speech-to-speech provider. When Provider is set,
@@ -311,8 +342,9 @@ type DeepgramConfig struct {
 	// "multi". Empty defaults to English.
 	Language string `toml:"language"`
 	// Endpointing is how long (ms, as a string) Deepgram waits for silence
-	// before finalising a transcript. Lower is snappier but fragments natural
-	// mid-sentence pauses ("I want to… um… order a pizza").
+	// before finalising a transcript. Lower is snappier and fragments natural
+	// mid-sentence pauses ("I want to… um… order a pizza") into several
+	// finals, which the turn buffer merges back while the caller is talking.
 	Endpointing string `toml:"endpointing"`
 	// UtteranceEndMs asks Deepgram to emit an UtteranceEnd event after this
 	// much silence, which the callback uses to flush buffered chunks when no
@@ -355,11 +387,21 @@ type OpenAIConfig struct {
 	// STTModel selects the transcription model used when stt.provider =
 	// "openai". It is separate from Model because chat and transcription use
 	// different model families. Empty defaults to whisper-1.
-	STTModel     string `toml:"stt_model"`
+	STTModel string `toml:"stt_model"`
+	// TTSModel selects the speech model used when tts.provider = "openai":
+	// gpt-4o-mini-tts (the default), tts-1 or tts-1-hd. It is separate from
+	// Model because chat and speech use different model families.
+	TTSModel string `toml:"tts_model"`
+	// TTSVoice selects the voice used when tts.provider = "openai" — alloy
+	// (the default), ash, ballad, coral, echo, fable, nova, onyx, sage,
+	// shimmer, verse, marin or cedar.
+	TTSVoice     string `toml:"tts_voice"`
 	SystemPrompt string `toml:"system_prompt"`
 	// BaseURL points the client at an OpenAI-compatible endpoint other than
 	// OpenAI's own — DeepSeek, Moonshot, Qwen and MiniMax all speak the same
 	// protocol and differ only by host and model name. Empty uses OpenAI.
+	// tts.provider = "openai" follows it too, so the endpoint must implement
+	// /audio/speech for speech synthesis to work.
 	//
 	// This is not the same as the ollama provider's base_url, which speaks
 	// Ollama's own /api/chat protocol; the two are not interchangeable.
@@ -571,10 +613,14 @@ func Load(path string) (*Config, error) {
 	}
 	setDefault(&cfg.STT.Provider, "deepgram")
 	setDefault(&cfg.Deepgram.Model, "nova-3")
-	// 300ms keeps the historical snappy endpointing. utterance_end_ms has no
-	// prior value; 1000 is Deepgram's minimum and switches on the UtteranceEnd
-	// flush that recovers a turn when no speech_final arrives.
-	setDefault(&cfg.Deepgram.Endpointing, "300")
+	// 25ms: Deepgram finalises at almost any pause and the turn buffer decides
+	// when the caller is done, from the VAD (hold counted from their last
+	// voiced frame, no commit while they talk, replies held when they carry
+	// on). Waiting 300ms upstream as well put every turn ~300ms behind.
+	// utterance_end_ms has no prior value; 1000 is Deepgram's minimum and
+	// switches on the UtteranceEnd flush that recovers a turn when no
+	// speech_final arrives.
+	setDefault(&cfg.Deepgram.Endpointing, "25")
 	setDefault(&cfg.Deepgram.UtteranceEndMs, "1000")
 	setDefault(&cfg.Deepgram.TTSModel, "aura-2-thalia-en")
 	setDefault(&cfg.AssemblyAI.Model, "u3-rt-pro")
@@ -592,6 +638,8 @@ func Load(path string) (*Config, error) {
 	setDefault(&cfg.TTS.Provider, "cartesia")
 	setDefault(&cfg.OpenAI.Model, "gpt-4o-mini")
 	setDefault(&cfg.OpenAI.STTModel, "whisper-1")
+	setDefault(&cfg.OpenAI.TTSModel, "gpt-4o-mini-tts")
+	setDefault(&cfg.OpenAI.TTSVoice, "alloy")
 	setDefault(&cfg.OpenAI.SystemPrompt, "You are a helpful AI voice assistant having a natural phone conversation. Keep responses to 1-2 sentences unless asked for detail. When interrupted (indicated by bracketed context), respond the way a patient human would: if they say 'no', address the disagreement; if they redirect, follow their lead. Never repeat what you already said, never ask 'would you like me to continue', and never mention that you were interrupted.")
 	setDefault(&cfg.Ollama.BaseURL, "http://localhost:11434")
 	setDefault(&cfg.Ollama.Model, "llama3.2")
@@ -629,11 +677,18 @@ func Load(path string) (*Config, error) {
 
 	// Quiet grace and turn-merge debounce. Both default to conservative values
 	// that measurably reduce the agent talking over a caller mid-thought.
+	if cfg.Pipeline.BackgroundSpeechDB == nil {
+		db := 10.0
+		cfg.Pipeline.BackgroundSpeechDB = &db
+	}
 	if cfg.Pipeline.UserSpeechQuietMs == 0 {
 		cfg.Pipeline.UserSpeechQuietMs = 600
 	}
+	// 350 answered the first sentence of "It's Harlow Properties. That's the
+	// landlord." on its own: the pause between two sentences is longer than
+	// that, so every one became its own turn.
 	if cfg.Pipeline.TurnMergeMs == 0 {
-		cfg.Pipeline.TurnMergeMs = 350
+		cfg.Pipeline.TurnMergeMs = 700
 	}
 
 	// Echo-reference tuning. Only consulted for sessions the guard is on for.
@@ -802,6 +857,7 @@ var envOverrides = []struct {
 	{"STREAMCORE_JWT_SECRET", func(c *Config) *string { return &c.Server.JWTSecret }},
 	{"STREAMCORE_API_KEY", func(c *Config) *string { return &c.Server.APIKey }},
 	{"STREAMCORE_AGENT_API_KEY", func(c *Config) *string { return &c.Agent.APIKey }},
+	{"STREAMCORE_HOOKS_API_KEY", func(c *Config) *string { return &c.Hooks.APIKey }},
 	{"DEEPGRAM_API_KEY", func(c *Config) *string { return &c.Deepgram.APIKey }},
 	{"ASSEMBLYAI_API_KEY", func(c *Config) *string { return &c.AssemblyAI.APIKey }},
 	{"ALIYUN_API_KEY", func(c *Config) *string { return &c.Aliyun.APIKey }},

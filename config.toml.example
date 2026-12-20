@@ -8,9 +8,16 @@ jwt_secret = ""         # Shared secret for JWT auth on /whip. Leave empty to di
 api_key = ""            # API key required to call POST /token. Leave empty to allow unauthenticated token generation.
 session_grace_ms = 30000 # How long a session with no connected peers is kept before it is reaped. The window lets a client recover a dropped connection (ICE restart or redial) without losing the conversation.
 max_sessions = 0        # Global cap on live sessions; past it POST /whip returns 503 with Retry-After. 0 = unlimited. Each session burns CPU and provider spend, so set this to what one instance can actually serve.
+max_session_ms = 0      # Close every session this long after it opens. 0 = no limit. A token from POST /token can carry a shorter limit of its own ("max_session_ms" in the request body).
+
+[hooks]
+session_url = ""        # POSTed to before each new session. The reply can refuse the caller, cap the session, pick its plugins and skills, and overlay this file's settings for that one session. Empty disables it.
+events_url = ""         # Receives a POST when a session starts and when it ends, with how long it ran and why it ended. Empty disables it.
+api_key = ""            # Sent to both URLs as "Authorization: Bearer <key>".
+timeout_ms = 3000       # Per request. A session_url that does not answer in time refuses the caller.
 
 [debug]
-bind = ""                      # pprof listener. Empty disables it; use 127.0.0.1:6060 and an SSH tunnel in production.
+bind = ""                       # pprof listener. Empty disables it; use 127.0.0.1:6060 and an SSH tunnel in production.
 allow_public = false            # Required acknowledgement when bind is not loopback. Public pprof endpoints expose process data and can consume CPU.
 block_profile_rate = 0          # Average nanoseconds blocked per sample; 1 records every event. 0 disables block profiling.
 mutex_profile_fraction = 0      # Sample 1 in this many mutex contention events; 1 records every event. 0 disables mutex profiling.
@@ -85,7 +92,10 @@ greeting = ""           # Spoken when a session connects
 greeting_outgoing = ""  # Spoken for outbound SIP calls; falls back to greeting
 debug = false           # Emit timing events over the DataChannel and log a per-turn latency breakdown
 user_speech_quiet_ms = 600   # Quiet period after the caller stops before the agent speaks
-turn_merge_ms = 350          # Debounce window for merging finals into one turn. Raise if the agent
+background_speech_db = 10    # Speech this many dB below the caller's usual level is someone else in the
+                             # room: not answered, and not the caller still talking. 0 turns it off. Deepgram only
+turn_merge_ms = 700          # Caller silence, from their last voiced frame, before a turn is answered.
+                             # Never answers while the caller is talking again. Raise if the agent
                              # answers callers halfway through a sentence; lower if replies feel slow
 # rag_prefetch = false                    # Start retrieval during the merge window instead of after it
 # readback_bargein_guard_enabled = false  # Ignore weak barge-ins while the agent reads values back
@@ -116,7 +126,7 @@ provider = "deepgram"   # Supported: aliyun, assemblyai, deepgram, moonshine, op
 provider = "openai"     # Supported: openai, ollama, agent
 
 [tts]
-provider = "cartesia"   # Supported: aliyun, cartesia, deepgram, elevenlabs, mimo, minimax, moonshine, speechify, telnyx, vibevoice, volcengine
+provider = "cartesia"   # Supported: aliyun, cartesia, deepgram, elevenlabs, mimo, minimax, moonshine, openai, speechify, telnyx, vibevoice, volcengine
 
 # Provider credentials
 
@@ -154,7 +164,8 @@ tts_model = "aura-2-thalia-en"  # Aura voice used when tts.provider = "deepgram"
                         # e.g. aura-2-theia-en (Australian, feminine), aura-2-pandora-en (British, feminine).
                         # Full list: https://developers.deepgram.com/docs/tts-models
 language = ""           # Optional BCP-47 tag (en-US, es-MX). Non-en/es routes to the multilingual model
-endpointing = "300"     # Silence (ms) before a transcript is finalised. Raise it if callers get cut off mid-sentence
+endpointing = "25"      # Silence (ms) before a transcript is finalised. The turn buffer merges the
+                        # fragments and decides when the caller is done; was 300, which put every turn ~300ms behind
 utterance_end_ms = "1000"  # Silence (ms) before an UtteranceEnd event; flushes a turn when no speech_final arrives (min 1000)
 keyterms = []           # Nova-3 only: bias the decoder toward domain words ("Tauranga", product names)
 
@@ -167,9 +178,13 @@ language = ""           # Optional BCP-47 tag; region is stripped (en-NZ -> en).
 keyterms = []           # Bias the decoder toward domain words
 
 [openai]
-api_key = ""            # Required for LLM, and for OpenAI STT if selected
+api_key = ""            # Required for LLM, and for OpenAI STT/TTS if selected
 model = "gpt-4o-mini"
 stt_model = "whisper-1" # STT model: whisper-1, gpt-4o-transcribe, or gpt-4o-mini-transcribe
+tts_model = "gpt-4o-mini-tts"  # TTS model used when tts.provider = "openai": gpt-4o-mini-tts,
+                        # tts-1 (lower latency) or tts-1-hd (higher quality)
+tts_voice = "alloy"     # TTS voice: alloy, ash, ballad, coral, echo, fable, nova, onyx,
+                        # sage, shimmer, verse, marin, cedar
 system_prompt = "You are a helpful AI voice assistant. Keep your responses concise and conversational."
 base_url = ""           # Optional. Any endpoint speaking OpenAI's protocol — DeepSeek
                          # (https://api.deepseek.com/v1, model deepseek-chat), Moonshot
@@ -177,6 +192,8 @@ base_url = ""           # Optional. Any endpoint speaking OpenAI's protocol — 
                          # (https://api.telnyx.com/v2/ai, e.g. model glm-5.3). Empty targets OpenAI.
                          # Prefer a non-reasoning model here: reasoning models emit their
                          # thinking before the answer, and on a voice call that is dead air.
+                         # tts.provider = "openai" follows this too, so a compatible endpoint
+                         # must implement /audio/speech for speech synthesis to work.
                          # Note this is unrelated to [ollama] base_url, which speaks Ollama's
                          # own protocol — the two are not interchangeable
 
@@ -201,7 +218,8 @@ api_key = ""            # Required if tts.provider = "cartesia"
 voice_id = ""           # Optional; defaults to Cartesia Katie
 ws_url = ""             # Optional; defaults to wss://api.cartesia.ai/tts/websocket
 max_concurrency = 3     # Simultaneous generations before requests queue locally instead of hitting 429s.
-                        # Set to your plan's TTS concurrency limit; negative disables the limiter
+                        # SET THIS to your plan's TTS concurrency limit: at 3, twenty calls queue
+                        # behind three slots and greetings take twice as long. Negative disables it
 
 [elevenlabs]
 api_key = ""            # Required if tts.provider = "elevenlabs"

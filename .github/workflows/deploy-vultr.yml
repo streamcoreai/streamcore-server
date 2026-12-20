@@ -1,0 +1,189 @@
+# Deploy VoiceAgent server to the Vultr instances via Docker
+#
+# Triggers when a GitHub release is published, or manually via workflow_dispatch.
+# Builds the image once, then deploys it to every region in the matrix over SSH.
+#
+# Each region has its own GitHub environment (vultr-us, vultr-ap, vultr-au)
+# holding the two values that differ per box:
+#   VULTR_HOST        - That region's hostname (e.g., us.voice.streamcore.ai)
+#                       or its reserved IP
+#   DOMAIN            - Hostname Caddy serves there (e.g., us.voice.streamcore.ai)
+#
+# Shared by all regions, so set them once as repository secrets:
+#   VULTR_SSH_KEY     - Private SSH key for root
+#   CONFIG_TOML       - Full contents of the production config.toml. It must
+#                       contain a `public_ip = ""` line under [server]; the
+#                       deploy fills in each region's IP.
+
+name: Deploy Server (Vultr)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-vultr
+  cancel-in-progress: false
+
+env:
+  DOCKER_IMAGE: ghcr.io/${{ github.repository_owner }}/streamcore-server
+
+jobs:
+  build-and-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The commit SHA is always the tag the deploy job pulls (unambiguous for
+      # both triggers). On a release we additionally tag the image with the
+      # release name so you can tell at a glance which version a box is running.
+      #
+      # The release tag reaches the shell through env, never spliced into the
+      # script, so a tag name cannot inject commands.
+      - name: Resolve image tags
+        id: tags
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          TAGS="${{ env.DOCKER_IMAGE }}:${{ github.sha }},${{ env.DOCKER_IMAGE }}:latest"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAGS="$TAGS,${{ env.DOCKER_IMAGE }}:$RELEASE_TAG"
+          fi
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
+
+      # Stamped into the binary and served by GET /version, so a rollout can be
+      # confirmed from outside. The version is the release tag, or "dev" for a
+      # manual run.
+      - name: Resolve build metadata
+        id: build
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          echo "version=${RELEASE_TAG:-dev}" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.build.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.build.outputs.date }}
+
+  deploy:
+    name: Deploy to Vultr (${{ matrix.region }})
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: vultr-${{ matrix.region }}
+
+    strategy:
+      # A cancelled job can land between `compose down` and `compose up` and
+      # leave that box dark, so one region failing must not cancel the others.
+      fail-fast: false
+      matrix:
+        # Keys of var.regions in infrastructure/vultr/instances.
+        region: [us, ap, au]
+
+    steps:
+      - name: Checkout (for compose files)
+        uses: actions/checkout@v4
+
+      - name: Copy compose files to the instance
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VULTR_HOST }}
+          username: root
+          key: ${{ secrets.VULTR_SSH_KEY }}
+          source: "infrastructure/vultr/instances/docker-compose.yml,infrastructure/vultr/instances/Caddyfile"
+          target: /opt/voiceagent
+          strip_components: 3
+
+      - name: Deploy
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.VULTR_HOST }}
+          username: root
+          key: ${{ secrets.VULTR_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            cd /opt/voiceagent
+
+            # Write production config
+            cat > config.toml << 'TOML'
+            ${{ secrets.CONFIG_TOML }}
+            TOML
+            chmod 600 config.toml
+
+            # One CONFIG_TOML serves every region, so the address the server
+            # advertises for ICE and TURN is filled in here. Without the line
+            # the built-in TURN server stays off and nothing says why.
+            if ! grep -q '^public_ip *=' config.toml; then
+              echo 'CONFIG_TOML has no public_ip line under [server]'
+              exit 1
+            fi
+            # VULTR_HOST may be a hostname, so a changed IP only needs a DNS
+            # update. public_ip has to be an address, so resolve it here.
+            PUBLIC_IP=$(getent ahostsv4 '${{ secrets.VULTR_HOST }}' | awk 'NR==1 {print $1}')
+            if [ -z "$PUBLIC_IP" ]; then
+              echo 'VULTR_HOST does not resolve to an IPv4 address'
+              exit 1
+            fi
+            sed -i "s|^public_ip *=.*|public_ip = \"$PUBLIC_IP\"|" config.toml
+
+            export DOCKER_IMAGE=${{ env.DOCKER_IMAGE }}
+            export IMAGE_TAG=${{ github.sha }}
+            # Quoted because DOMAIN may list several hostnames ("a, b").
+            export DOMAIN="${{ secrets.DOMAIN }}"
+
+            # So a manual `docker compose up` on the box later picks the same
+            # image and domain instead of the compose file's defaults.
+            printf 'DOCKER_IMAGE=%s\nIMAGE_TAG=%s\nDOMAIN=%s\n' \
+              "$DOCKER_IMAGE" "$IMAGE_TAG" "$DOMAIN" > .env
+
+            # --remove-orphans is required: `down` only removes containers for
+            # services still named in the compose file, so renaming a service
+            # leaves the old container running. With network_mode: host both
+            # copies then fight over :8080 and the new one crash-loops.
+            docker compose down --remove-orphans --timeout 10 || true
+
+            docker pull ${{ env.DOCKER_IMAGE }}:${{ github.sha }}
+
+            # Start services
+            docker compose up -d
+
+            # Clean up old images
+            docker image prune -f
+
+            # Verify health. Plugins (especially TypeScript ones using npx tsx)
+            # can take 15-30 s to initialise, so retry for up to 60 s.
+            echo "Waiting for server to become healthy..."
+            for i in $(seq 1 12); do
+              if curl -sf http://localhost:8080/health; then
+                echo ""
+                echo "Server is healthy!"
+                exit 0
+              fi
+              echo "  attempt $i/12: not ready yet, retrying in 5 s..."
+              sleep 5
+            done
+            echo "Server failed to become healthy within 60 s"
+            docker compose logs
+            exit 1

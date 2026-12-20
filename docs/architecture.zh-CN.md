@@ -31,6 +31,7 @@
 
 | 包 | 职责 |
 |---------|----------------|
+| [`streamcore`](../streamcore/) | 可导入的服务器包：配置加载、HTTP 路由、token、会话钩子。`main.go` 只是包在它外面的几行代码 |
 | [`internal/signaling`](../internal/signaling/) | WHIP 处理器、SDP 交换、会话 URL |
 | [`internal/peer`](../internal/peer/) | Pion peer connection、轨道、DataChannel |
 | [`internal/session`](../internal/session/) | 会话管理器、多 peer 生命周期 |

@@ -154,7 +154,16 @@ The client must create a DataChannel labeled `events` before generating the offe
 | `connection` | `{ "type": "connection", "state": "reconnecting" \| "connected" }` | Transport dropped and is recovering, or has recovered |
 | `display.card` | `{ "type": "display.card", "version": 1, ... }` | Optional persistent-display projection; sent only when `[display] enabled = true` |
 
-Timing stages today: `llm_first_token`, `tts_first_byte`.
+Timing stages today:
+
+| Stage | Measured |
+|---|---|
+| `stt` | Caller's last voiced frame to the first final transcript |
+| `llm_first_token` | Final transcript to the first LLM token |
+| `tts_first_byte` | Final transcript to the first audio frame queued |
+| `total` | Caller's last voiced frame to the first audio frame queued (`stt` + `tts_first_byte`) |
+
+In speech-to-speech mode (`[realtime] provider` set) one model covers all three stages, so only `total` is sent: the provider's end-of-speech event to the first audio frame queued.
 
 Messages the client sends on the same channel are routed into the pipeline — currently used for camera image chunks consumed by the `vision.analyze` plugin.
 
@@ -306,6 +315,26 @@ Both layouts are for plugins that emit their own cards. The display projector pr
 
 The payload contains semantics only. StreamCore does not send coordinates, fonts, colours, framebuffers, PNGs, or device-specific rendering instructions. The client chooses typography, wrapping, colour use, and when a refresh is affordable. A recommended device policy is: store latest-wins, wait until assistant playback and the next-user check have gone idle, debounce for 1–3 seconds, then spend one refresh.
 
+## Health and version
+
+Both endpoints are unauthenticated, and neither response ever contains a credential.
+
+`GET /health` answers `200` with the plain-text body `ok`, as it always has, for load balancers, existing health checks (including the deploy workflow's `curl` check) and any caller that expects the `ok` body. Ask for JSON by name with `Accept: application/json` and it reports what the process knows instead:
+
+```json
+{"status":"ok","uptime":"1h2m3s","uptime_seconds":3723,"active_sessions":2,"providers":{"stt":"deepgram","llm":"openai","tts":"cartesia"}}
+```
+
+In speech-to-speech mode `providers` is `{"realtime":"grok"}` alone, because no STT, LLM or TTS provider is constructed. Only provider names the server recognises are reported; any other configured value shows as `"unknown"`, so a key or URL pasted into a provider slot is never repeated. Provider names are configuration, not reachability: upstream providers are never probed, so a vendor outage never fails the health check. Wildcards such as `*/*` keep the plain form, and so does an `Accept` header that rates `text/plain` at least as high as `application/json` — axios's default `application/json, text/plain, */*` gets `ok`.
+
+`GET /version` returns the build:
+
+```json
+{"version":"v0.1.0","commit":"7bff4de...","built":"2026-11-27T08:00:00Z","go":"go1.25.4"}
+```
+
+The values are stamped at link time with `go build -ldflags "-X main.version=... -X main.commit=... -X main.date=..."` (goreleaser's default names); the `Dockerfile` takes them as the `VERSION`, `COMMIT` and `BUILD_DATE` build args, and the deploy workflow passes the release tag and commit SHA. A plain `go build` falls back to the toolchain's VCS stamp: the module version, `vcs.revision` (suffixed `-dirty` for a modified tree) and the commit time, then `dev` and `unknown`.
+
 ## Auth
 
 Set `server.jwt_secret` to require `Authorization: Bearer <jwt>` on `/whip`. When it is set, the server also exposes `POST /token`, which issues an HS256 token valid for one hour. Set `server.api_key` to require `Authorization: Bearer <api_key>` on `/token` itself, so only your backend can mint session tokens. Both are empty by default, which disables auth.
@@ -331,3 +360,29 @@ X-StreamCore-Resource-Id: +14155550123
 The header is consulted **only** when the request carries no signed claim, so it can never override one. It is also absent from the CORS `Access-Control-Allow-Headers` list, which means browsers cannot send it at all — it exists for trusted server-side callers such as [sip-server](../../sip-server/README.md), which sets it to the number a call came from.
 
 Identity is optional throughout. A deployment that asserts none simply omits `resource_id` from agent requests, and the agent falls back to session-scoped memory.
+
+### Metered sessions
+
+A backend that pays for every minute a visitor talks can put limits in the token it hands out:
+
+```json
+{ "resource_id": "user_8891", "max_session_ms": 180000, "single_use": true }
+```
+
+| Field | Effect |
+| --- | --- |
+| `max_session_ms` | The session is closed this long after it opens, however active it is. |
+| `single_use` | The token opens one session. A second `POST /whip` with it returns `403`. |
+
+Both are optional and independent. A resume, an ICE restart and the `DELETE` on a session all still work with a single-use token, because they act on the session it already opened.
+
+`server.max_session_ms` sets the same limit for every session on the server. When both are set the shorter one applies, so a token can tighten the server's limit and never loosen it.
+
+When a session reaches its limit the server closes it. A client that redials with that session's resume token gets `403` and not a new session, so the SDKs' automatic recovery stops there. To the app this looks like a connection that ended, and nothing stops it from starting a new session with a new token, so the limit bounds one session and `single_use` is what bounds a token. Tracking how many tokens a user has been given is the backend's job.
+
+The used-token record is kept in memory per server. Behind several independent servers that share a `jwt_secret`, a single-use token can open one session on each.
+
+### Session hooks
+
+A backend can be asked before each new session and told when each one starts and ends. It can refuse the caller, in which case `POST /whip` answers with the status and message it chose (`403` by default, `402` is the convention for "out of minutes"), or shape the session: its prompt, voice, plugins and time limit. If the backend cannot be reached the caller gets `502`. Neither outcome spends a single-use token. See [Session hooks and embedding](./session-hooks.md).
+

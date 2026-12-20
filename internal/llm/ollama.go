@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -239,7 +240,7 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 		return nil
 	})
 
-	if err != nil && err != io.EOF {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return fullResponse.String(), nil, fmt.Errorf("ollama chat: %w", err)
 	}
 
@@ -322,4 +323,26 @@ func (c *ollamaClient) OneShot(ctx context.Context, system, user string) (string
 		return "", fmt.Errorf("oneshot completion: %w", err)
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+func (c *ollamaClient) NoteAssistant(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.history = append(c.history, api.Message{Role: "assistant", Content: text})
+}
+
+func (c *ollamaClient) DropUnheardReply(reply string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.history) - 1; i >= 0; i-- {
+		m := c.history[i]
+		if m.Role == "assistant" && len(m.ToolCalls) == 0 && m.Content != "" && strings.HasSuffix(reply, m.Content) {
+			c.history = append(c.history[:i], c.history[i+1:]...)
+			return true
+		}
+	}
+	return false
 }

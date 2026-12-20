@@ -83,6 +83,33 @@ Docker、TURN 端口与生产部署注意事项见[快速开始指南](./docs/qu
 
 完整能力清单：[能力清单](./docs/capabilities.zh-CN.md)。
 
+## 性能
+
+我们按用户真实听到的方式对服务器做端到端剖析：测试程序通过 WebRTC 拨入，播放录好的句子，并在智能体的音频到达时计时。前后两次使用同一台机器和同样的服务商（Deepgram nova-3、gpt-4o-mini、Cartesia sonic-3），所有通话由同一个 Go 进程承载。数值为 p50 / p90。
+
+| | 之前 | 现在 |
+|---|---|---|
+| 说完话 → 听到第一段回复，3 路通话 | 2,611 / 2,917 ms | **1,562 / 1,830 ms** |
+| 说完话 → 听到第一段回复，10 路通话 | 2,409 / 2,587 ms | **1,512 / 1,628 ms** |
+| 说完话 → 听到第一段回复，20 路通话 | 2,598 / 3,138 ms | **1,417 / 1,570 ms** |
+| 最慢的一轮，20 路通话 | 4,583 ms | **1,854 ms** |
+| 接通 → 听到问候语 | 1,973 / 1,987 ms | **1,441 / 1,473 ms** |
+| "Stop." → 智能体停声 | 975 ms | **818 ms** |
+| "Actually, tell me about…" → 智能体停声 | 1,731 ms | **851 ms** |
+| 超过 200 ms 的音频断档，20 路通话 | 5 | **0** |
+| 智能体说话时用户说 "Mm-hmm." | 继续说 | 继续说 |
+
+在用户声音下混入背景交谈（另外三个人的声音，不做降噪）：
+
+| 背景音量 | | 说完话 → 听到第一段回复 | 句中停顿被回答两次 | 误把周围的话当作一轮 |
+|---|---|---|---|---|
+| 比用户低约 20 dB | 之前 | 3,982 / 5,945 ms | 9 次中 5 次 | 11 |
+| | 现在 | **1,566 / 1,818 ms** | **9 次中 0 次** | **3** |
+| 比用户低约 10 dB | 之前 | 3,496 / 5,309 ms | 9 次中 7 次 | 45 |
+| | 现在 | **1,582 / 1,729 ms** | **9 次中 0 次** | **7** |
+
+每路通话约占 16 MB 内存和单核 2% 的 CPU。实际数值会随当天各服务商的延迟而变化，而这部分占了每一轮的大头。
+
 ## 尚未实现
 
 列在这里是为了让上面的表格保持诚实 —— 未打勾的是当前真实存在的空缺，而不是即将交付的承诺；已打勾的是近期已交付的，会再保留一两个版本，方便你看到进展：
@@ -92,6 +119,8 @@ Docker、TURN 端口与生产部署注意事项见[快速开始指南](./docs/qu
 - [x] **会话恢复** —— 对于 ICE 重启已无能为力的断线，可携带一次性令牌重拨并重新挂接到进行中的对话。各 SDK 会把「先重启、后恢复」作为同一个阶梯执行，因此被切到后台的手机也能重新回到同一段对话
 - [x] **Panic 恢复** —— 一个通话的 goroutine 发生 panic 现在只影响该通话：recover、记录调用栈，会话像正常结束的通话一样被回收
 - [x] **会话上限** —— `server.max_sessions` 全局限制活跃会话数；超过后 `POST /whip` 返回 503 并带 `Retry-After`。会话恢复不受限制
+- [x] **计量会话** —— `server.max_session_ms` 在会话建立后经过固定时间将其结束，`POST /token` 可以签发自带时限或只能建立一个会话的 token。见[协议参考](./docs/protocol.zh-CN.md#计量会话)
+- [x] **会话钩子与嵌入** —— 按通话设置提示词、音色、插件与时长上限，提供用于计量的开始与结束事件，服务器可作为 Go 包导入。见[会话钩子](docs/session-hooks.zh-CN.md)
 - [x] **环境变量注入密钥** —— 所有 API key 与密钥都可以从环境变量注入（`OPENAI_API_KEY`、`STREAMCORE_JWT_SECRET` 等），不必写进 `config.toml`。见[配置参考](./docs/configuration.zh-CN.md#用环境变量注入密钥)
 - [ ] **指标导出** —— 有 `/health` 与时延事件，但没有 Prometheus/OpenTelemetry
 - [ ] **结构化日志** —— 现在是 `log.Printf` 文本，没有携带 `session_id` 的 JSON 日志
@@ -117,6 +146,8 @@ StreamCore 位于「提示词 + 工具」类框架的下一层：媒体链路。
 服务商：Deepgram、AssemblyAI、OpenAI、Cartesia、ElevenLabs、MiniMax、Speechify、Telnyx、Ollama、Moonshine（本地）、VibeVoice（本地）、xAI Grok Voice（语音到语音），检索支持 pgvector / Supabase。见[服务商](./docs/providers.zh-CN.md)。
 
 OpenAI STT 可通过独立的 `openai.stt_model` 配置选择 `whisper-1`、`gpt-4o-transcribe` 或 `gpt-4o-mini-transcribe`。
+
+OpenAI TTS（`tts.provider = "openai"`）通过独立的 `openai.tts_model` 与 `openai.tts_voice` 配置流式合成 `gpt-4o-mini-tts`（或 `tts-1` / `tts-1-hd`），一把 `[openai] api_key` 即可同时驱动 STT、LLM 与 TTS。
 
 Telnyx STT 用一个 key 前置十余种引擎（`telnyx.transcription_engine`，默认 `Deepgram`，打断与实时字幕开箱即用）；自研 `Telnyx` 引擎只出最终结果，实时字幕只显示最终结果，打断降级为等满整个回应窗口后仅凭 VAD 触发，启动日志会写明。
 
@@ -152,13 +183,41 @@ React Native / Expo（`@streamcore/react-native-sdk`）已完成，尚未发布�
 
 ## 赞助与支持
 
-<!-- The public live demo is powered by generous API credits from our sponsors. -->
+这些公司提供的额度让[在线演示](https://streamcore.ai)可以免费试用，也让 StreamCore 保持开源。Vultr 通过 Vultr Open Source Credits Program 成为 StreamCore 的云基础设施合作伙伴。
 
-<div align="center">
-<!-- Logos will go here once received -->
-</div>
+<table align="center">
+  <tr>
+    <td align="center" width="34%">
+      <a href="https://cartesia.ai">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/cartesia-startups-dark.svg" />
+          <img src="./assets/sponsors/cartesia-startups-light.svg" alt="Cartesia Startups" height="22" />
+        </picture>
+      </a>
+      <br /><sub>语音合成</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://deepgram.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/deepgram-dark.svg" />
+          <img src="./assets/sponsors/deepgram-light.svg" alt="Deepgram" height="28" />
+        </picture>
+      </a>
+      <br /><sub>语音识别</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="https://www.vultr.com">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="./assets/sponsors/vultr-dark.svg" />
+          <img src="./assets/sponsors/vultr-light.svg" alt="Vultr" height="44" />
+        </picture>
+      </a>
+      <br /><sub>云基础设施合作伙伴</sub>
+    </td>
+  </tr>
+</table>
 
-感谢！有意赞助？欢迎联系，可在 GitHub 与演示页展示 logo。
+有意赞助？欢迎联系，可在此处与演示页展示 logo。
 
 ## 参与贡献
 

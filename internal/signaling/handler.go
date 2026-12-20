@@ -172,6 +172,12 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 			// PATCH aimed at an ICE session that no longer exists.
 			ses.RotateETag()
 			log.Printf("[whip] resuming session %s", ses.ID)
+		} else if sm.TimedOut(token) {
+			// The session did not drop, it ran out of time. Starting a new one
+			// here would hand the client a fresh clock for free.
+			log.Printf("[whip] refusing to resume a session that reached its time limit")
+			http.Error(w, "session reached its time limit", http.StatusForbidden)
+			return
 		} else {
 			// Unknown, already-used, or reaped. A fresh session still gives
 			// the caller a working call, so this is not an error — but the
@@ -182,9 +188,32 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 		}
 	}
 
+	request := session.Request{
+		ResourceID: resolveResourceID(r),
+		Claims:     ClaimsFromContext(r.Context()),
+		Query:      r.URL.Query(),
+		ClientIP:   clientIP(r),
+	}
+
 	if ses == nil {
-		ses = sm.GetOrCreate(uuid.New().String())
+		grant := TokenGrantFromContext(r.Context())
+		if grant.ID != "" && !sm.ClaimToken(grant.ID, grant.Expires) {
+			log.Printf("[whip] refusing a second session on a single-use token from %s", clientIP(r))
+			http.Error(w, "token has already opened a session", http.StatusForbidden)
+			return
+		}
+
+		setup, err := sm.Resolve(r.Context(), request)
+		if err != nil {
+			// The token opened nothing, so it is still good for another try.
+			sm.ReleaseToken(grant.ID)
+			refuseSession(w, r, err)
+			return
+		}
+
+		ses = sm.GetOrCreateWith(uuid.New().String(), setup)
 		if ses == nil {
+			sm.ReleaseToken(grant.ID)
 			// server.max_sessions is reached. 503 rather than 429: the client
 			// did nothing wrong, the server is full. Resumes are exempt — they
 			// reattach to a session that is already counted.
@@ -194,12 +223,17 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 			return
 		}
 		log.Printf("[whip] creating session %s", ses.ID)
+		limit := grant.MaxSession
+		if setup != nil && setup.MaxSession > 0 && (limit <= 0 || setup.MaxSession < limit) {
+			limit = setup.MaxSession
+		}
+		sm.LimitSession(ses, limit)
 	}
 
 	// Must happen before AddPeer, which builds the conversation and the LLM
 	// client that forwards the identity. SetResourceID does not overwrite, so a
 	// resumed session keeps whoever it started with.
-	ses.SetResourceID(resolveResourceID(r))
+	ses.SetResourceID(request.ResourceID)
 
 	sessionID := ses.ID
 	peerID := sessionID
@@ -219,6 +253,7 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 	}
 
 	log.Printf("[whip] session %s connected", sessionID)
+	sm.Started(ses, request)
 
 	sessionURL := "/whip/" + sessionID
 
@@ -239,6 +274,24 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 	}
 	w.WriteHeader(http.StatusCreated)
 	w.Write([]byte(answerSDP))
+}
+
+// refuseSession answers a POST the session hooks turned away. A Refusal's
+// message is meant for the caller. Anything else is the hook itself failing,
+// and its text stays in the log.
+func refuseSession(w http.ResponseWriter, r *http.Request, err error) {
+	var refusal *session.Refusal
+	if errors.As(err, &refusal) {
+		status := refusal.Status
+		if status < 400 || status > 599 {
+			status = http.StatusForbidden
+		}
+		log.Printf("[whip] session for %s refused: %s", clientIP(r), refusal.Message)
+		http.Error(w, refusal.Message, status)
+		return
+	}
+	log.Printf("[whip] session setup failed for %s: %v", clientIP(r), err)
+	http.Error(w, "session could not be set up", http.StatusBadGateway)
 }
 
 // handleWHIPPatch implements RFC 9725 §4.4.2 ICE restart.

@@ -145,7 +145,16 @@ Content-Type: application/sdp
 | `timing` | `{ "type": "timing", "stage": string, "ms": number }` | `pipeline.debug = true` 时的时延数据 |
 | `connection` | `{ "type": "connection", "state": "reconnecting" \| "connected" }` | 传输已断开并正在恢复，或已恢复 |
 
-目前的 timing 阶段：`llm_first_token`、`tts_first_byte`。
+目前的 timing 阶段：
+
+| 阶段 | 含义 |
+|---|---|
+| `stt` | 用户最后一个有声帧到第一条 final 转写 |
+| `llm_first_token` | final 转写到第一个 LLM token |
+| `tts_first_byte` | final 转写到第一帧音频入队 |
+| `total` | 用户最后一个有声帧到第一帧音频入队（`stt` + `tts_first_byte`） |
+
+语音到语音模式（设置了 `[realtime] provider`）下由一个模型完成全部三个阶段，因此只发送 `total`：从服务商的说话结束事件到第一帧音频入队。
 
 客户端在同一通道上发送的消息会被路由进流水线 —— 目前用于 `vision.analyze` 插件消费的摄像头图像分片。
 
@@ -288,6 +297,26 @@ Content-Type: application/sdp
 
 载荷里只有语义。StreamCore 不下发坐标、字体、颜色、帧缓冲、PNG，也不下发任何设备相关的渲染指令。排版、换行、配色，以及什么时候值得花一次刷新，都由客户端自己决定。推荐的设备策略是：只存最新的一张，等到助手播放结束、并且确认用户没有接着说话之后，再消抖 1–3 秒，然后花掉一次刷新。
 
+## 健康检查与版本
+
+这两个端点都无需鉴权，响应里绝不包含任何凭据。
+
+`GET /health` 一如既往地返回 `200` 和纯文本 `ok`，以兼容负载均衡器、现有的健康检查（包括部署工作流里的 `curl` 检查），以及依赖 `ok` 这个响应体的调用方。在请求里明确写出 `Accept: application/json`，它会改为报告进程自身掌握的信息：
+
+```json
+{"status":"ok","uptime":"1h2m3s","uptime_seconds":3723,"active_sessions":2,"providers":{"stt":"deepgram","llm":"openai","tts":"cartesia"}}
+```
+
+在语音到语音模式下，`providers` 只有 `{"realtime":"grok"}`，因为此时不会创建任何 STT、LLM 或 TTS provider。只有服务端认识的 provider 名称才会原样返回；其他任何配置值都显示为 `"unknown"`，所以误填进 provider 字段的密钥或 URL 永远不会被回显。provider 名称只是配置，不代表可达性：健康检查从不探测上游 provider，所以供应商故障永远不会让健康检查失败。`*/*` 这类通配符仍然得到纯文本；如果 `Accept` 给 `text/plain` 的权重不低于 `application/json`，同样得到纯文本——axios 默认的 `application/json, text/plain, */*` 得到的是 `ok`。
+
+`GET /version` 返回构建信息：
+
+```json
+{"version":"v0.1.0","commit":"7bff4de...","built":"2026-11-27T08:00:00Z","go":"go1.25.4"}
+```
+
+这些值在链接时通过 `go build -ldflags "-X main.version=... -X main.commit=... -X main.date=..."` 写入（与 goreleaser 的默认变量名一致）；`Dockerfile` 以 `VERSION`、`COMMIT`、`BUILD_DATE` 三个 build arg 接收它们，部署工作流会传入 release tag 和 commit SHA。直接 `go build` 时，会回退到工具链记录的 VCS 信息：模块版本、`vcs.revision`（工作区有改动时带 `-dirty` 后缀）和提交时间，再不行就是 `dev` 与 `unknown`。
+
 ## 鉴权
 
 设置 `server.jwt_secret` 后，`/whip` 会要求 `Authorization: Bearer <jwt>`。设置该项时，服务还会暴露 `POST /token`，签发有效期 1 小时的 HS256 token。再设置 `server.api_key`，则 `/token` 本身也要求 `Authorization: Bearer <api_key>`，这样只有你的后端才能签发会话 token。两者默认都为空，即关闭鉴权。
@@ -313,3 +342,29 @@ X-StreamCore-Resource-Id: +14155550123
 该请求头**仅在**请求不带已签名 claim 时才会被采纳，因此永远无法覆盖 claim。它同时也不在 CORS 的 `Access-Control-Allow-Headers` 列表中，这意味着浏览器根本发不出这个头——它是留给受信任的服务端调用方的，例如 [sip-server](../../sip-server/README.zh-CN.md)，它会把来电号码填进去。
 
 身份始终是可选的。不提供身份的部署只会在 agent 请求中省略 `resource_id`，agent 退回到按会话划定记忆。
+
+### 计量会话
+
+如果访客每说一分钟都由你的后端付费，可以在签发的 token 里加上限制：
+
+```json
+{ "resource_id": "user_8891", "max_session_ms": 180000, "single_use": true }
+```
+
+| 字段 | 作用 |
+| --- | --- |
+| `max_session_ms` | 会话建立后经过这么长时间即被关闭，无论是否仍在通话。 |
+| `single_use` | 该 token 只能建立一个会话。再次用它 `POST /whip` 会返回 `403`。 |
+
+两者都是可选的，互不依赖。会话恢复（resume）、ICE 重启以及对会话的 `DELETE` 在一次性 token 下照常可用，因为它们操作的是该 token 已经建立的那个会话。
+
+`server.max_session_ms` 为服务器上的所有会话设置同样的限制。两者同时存在时取较短的一个，因此 token 只能收紧服务器的限制，不能放宽。
+
+会话到达时限后由服务器关闭。客户端若带着该会话的 resume token 重拨，得到的是 `403` 而不是一个新会话，SDK 的自动恢复到此为止。在应用看来就是连接结束了，它仍然可以用新的 token 建立新会话，所以这个时限约束的是单个会话，约束 token 的是 `single_use`。给某个用户签发过多少 token，需要由后端自己记录。
+
+已用 token 的记录保存在每台服务器的内存里。在多台共用同一个 `jwt_secret` 的独立服务器之间，一个一次性 token 可以在每台上各建立一个会话。
+
+### 会话钩子
+
+可以在每个新会话建立之前询问后端，并在每个会话开始与结束时通知它。后端可以拒绝来电者，此时 `POST /whip` 以它选定的状态码与消息应答（默认 `403`，“分钟数用完”约定使用 `402`）；也可以定制该会话的提示词、音色、插件与时长上限。后端无法访问时，来电者收到 `502`。两种结果都不会消耗一次性 token。见[会话钩子与嵌入](./session-hooks.zh-CN.md)。
+

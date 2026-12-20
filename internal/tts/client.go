@@ -67,6 +67,11 @@ func newProviderClient(cfg *config.Config) (Client, error) {
 			return nil, ErrMissingAPIKey{Provider: "elevenlabs", Field: "[elevenlabs] api_key"}
 		}
 		return NewElevenLabsClient(cfg.ElevenLabs.APIKey, cfg.ElevenLabs.VoiceID, cfg.ElevenLabs.Model), nil
+	case "openai":
+		if cfg.OpenAI.APIKey == "" {
+			return nil, ErrMissingAPIKey{Provider: "openai", Field: "[openai] api_key"}
+		}
+		return NewOpenAIClient(cfg.OpenAI.APIKey, cfg.OpenAI.TTSVoice, cfg.OpenAI.TTSModel, cfg.OpenAI.BaseURL), nil
 	case "speechify":
 		if cfg.Speechify.APIKey == "" {
 			return nil, ErrMissingAPIKey{Provider: "speechify", Field: "[speechify] api_key"}
@@ -103,7 +108,27 @@ func newProviderClient(cfg *config.Config) (Client, error) {
 	case "moonshine":
 		return NewMoonshineClient(cfg.Moonshine.TTSURL, cfg.Moonshine.Voice), nil
 	default:
-		return nil, fmt.Errorf("unknown tts provider %q (supported: aliyun, cartesia, deepgram, elevenlabs, mimo, minimax, moonshine, speechify, telnyx, vibevoice, volcengine)", cfg.TTS.Provider)
+		return nil, fmt.Errorf("unknown tts provider %q (supported: aliyun, cartesia, deepgram, elevenlabs, mimo, minimax, moonshine, openai, speechify, telnyx, vibevoice, volcengine)", cfg.TTS.Provider)
+	}
+}
+
+// Close releases a connection the client keeps open between syntheses. Only
+// the Cartesia WebSocket holds one; for every other provider this does
+// nothing. Without it each finished call left that socket and its read
+// goroutine running until Cartesia timed it out.
+func Close(c Client) {
+	if closer, ok := c.(interface{ Close() }); ok {
+		closer.Close()
+	}
+}
+
+// Warm opens a connection the client keeps between syntheses before the
+// first one needs it. Only the Cartesia WebSocket has one: dialling it on the
+// first synthesis put a TLS and WebSocket handshake in front of the greeting.
+// A no-op for every other provider.
+func Warm(ctx context.Context, c Client) {
+	if w, ok := c.(interface{ Warm(context.Context) }); ok {
+		w.Warm(ctx)
 	}
 }
 
@@ -112,6 +137,10 @@ func newProviderClient(cfg *config.Config) (Client, error) {
 type sanitizingClient struct {
 	inner Client
 }
+
+func (s *sanitizingClient) Close() { Close(s.inner) }
+
+func (s *sanitizingClient) Warm(ctx context.Context) { Warm(ctx, s.inner) }
 
 func (s *sanitizingClient) Synthesize(ctx context.Context, text string) ([]byte, error) {
 	return s.inner.Synthesize(ctx, SanitizeForTTS(text))

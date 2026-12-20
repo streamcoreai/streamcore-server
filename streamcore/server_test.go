@@ -1,4 +1,4 @@
-package main
+package streamcore
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/streamcoreai/streamcore-server/internal/config"
 	"github.com/streamcoreai/streamcore-server/internal/signaling"
 )
@@ -119,6 +120,84 @@ func TestForgedTokenIsRejectedBeforeItsClaimsAreRead(t *testing.T) {
 	}
 }
 
+// grantSeenBy runs a token through jwtMiddleware and reports the session
+// limits the wrapped handler saw.
+func grantSeenBy(t *testing.T, secret, token string) signaling.TokenGrant {
+	t.Helper()
+
+	var seen signaling.TokenGrant
+	req := httptest.NewRequest(http.MethodPost, "/whip", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	jwtMiddleware(secret, func(w http.ResponseWriter, r *http.Request) {
+		seen = signaling.TokenGrantFromContext(r.Context())
+	})(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("middleware rejected a token it minted: status %d", rec.Code)
+	}
+	return seen
+}
+
+func TestTokenCarriesTheRequestedSessionLimit(t *testing.T) {
+	const secret = "test-secret"
+
+	token := mintToken(t, secret, "", `{"max_session_ms":180000}`)
+	grant := grantSeenBy(t, secret, token)
+	if grant.MaxSession != 3*time.Minute {
+		t.Fatalf("max session = %s, want 3m0s", grant.MaxSession)
+	}
+	if grant.ID != "" {
+		t.Fatalf("token id = %q, want empty: single_use was not requested", grant.ID)
+	}
+}
+
+func TestSingleUseTokensEachGetTheirOwnID(t *testing.T) {
+	const secret = "test-secret"
+
+	first := grantSeenBy(t, secret, mintToken(t, secret, "", `{"single_use":true}`))
+	second := grantSeenBy(t, secret, mintToken(t, secret, "", `{"single_use":true}`))
+	if first.ID == "" || second.ID == "" {
+		t.Fatalf("single-use token ids = %q, %q, want both set", first.ID, second.ID)
+	}
+	if first.ID == second.ID {
+		t.Fatal("two single-use tokens share an id, so the second could never connect")
+	}
+	if until := time.Until(first.Expires); until < 59*time.Minute || until > time.Hour {
+		t.Fatalf("grant expires in %s, want the token's own hour", until)
+	}
+}
+
+// What every token minted before these options looks like.
+func TestPlainTokenCarriesNoGrant(t *testing.T) {
+	const secret = "test-secret"
+
+	for _, body := range []string{"", "{}", `{"resource_id":"user_8891"}`, `{"max_session_ms":-5,"single_use":false}`} {
+		grant := grantSeenBy(t, secret, mintToken(t, secret, "", body))
+		if grant != (signaling.TokenGrant{}) {
+			t.Fatalf("body %q: grant = %+v, want none", body, grant)
+		}
+	}
+}
+
+// A deployment that signs its own tokens with a library that stamps a jti on
+// each one must keep being able to reuse them.
+func TestJTIAloneDoesNotMakeATokenSingleUse(t *testing.T) {
+	const secret = "test-secret"
+
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"jti": "library-generated-id",
+	}).SignedString([]byte(secret))
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+
+	if grant := grantSeenBy(t, secret, signed); grant.ID != "" {
+		t.Fatalf("token id = %q, want empty", grant.ID)
+	}
+}
+
 // With an api_key configured, you need it to mint anything at all.
 func TestResourceIDCannotBeMintedWithoutTheAPIKey(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(`{"resource_id":"user_8891"}`))
@@ -131,7 +210,7 @@ func TestResourceIDCannotBeMintedWithoutTheAPIKey(t *testing.T) {
 }
 
 func TestPublicMuxDoesNotServePprof(t *testing.T) {
-	mux := newPublicMux(func(http.ResponseWriter, *http.Request) {}, nil)
+	mux := newTestPublicMux()
 	req := httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil)
 	rec := httptest.NewRecorder()
 
@@ -155,7 +234,10 @@ func TestDebugServerServesPprofOnLoopback(t *testing.T) {
 		}
 	})
 
-	resp, err := http.Get("http://" + srv.Addr + "/debug/pprof/")
+	// A client with a timeout, so a regression fails here instead of hanging
+	// until the go test deadline.
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get("http://" + srv.Addr + "/debug/pprof/")
 	if err != nil {
 		t.Fatalf("GET pprof index: %v", err)
 	}
@@ -279,6 +361,53 @@ func TestDebugServerNamesAnAllInterfacesBind(t *testing.T) {
 	}
 }
 
+func TestDebugServerIsOffWhenBindIsEmpty(t *testing.T) {
+	// main's `if debugSrv != nil` shutdown path depends on this exact pair.
+	srv, err := startDebugServer(config.DebugConfig{})
+	if srv != nil || err != nil {
+		t.Fatalf("startDebugServer = (%v, %v), want (nil, nil)", srv, err)
+	}
+}
+
+func TestDebugServerRejectsNegativeProfilingRates(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  config.DebugConfig
+		want string
+	}{
+		{"block", config.DebugConfig{Bind: "127.0.0.1:0", BlockProfileRate: -1}, "block_profile_rate"},
+		{"mutex", config.DebugConfig{Bind: "127.0.0.1:0", MutexProfileFraction: -1}, "mutex_profile_fraction"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := startDebugServer(tc.cfg)
+			if err == nil {
+				srv.Close()
+				t.Fatal("negative profiling rate was accepted")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want it to name %s", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDebugServerAcceptsPublicBindWhenAcknowledged(t *testing.T) {
+	srv, err := startDebugServer(config.DebugConfig{Bind: "0.0.0.0:0", AllowPublic: true})
+	if err != nil {
+		t.Fatalf("startDebugServer with allow_public: %v", err)
+	}
+	defer srv.Close()
+
+	addr, err := net.ResolveTCPAddr("tcp", srv.Addr)
+	if err != nil {
+		t.Fatalf("resolve %q: %v", srv.Addr, err)
+	}
+	if !addr.IP.IsUnspecified() {
+		t.Fatalf("bound %s, want the unspecified (all interfaces) address the config asked for", srv.Addr)
+	}
+}
+
 func TestDebugServerRejectsAMalformedBind(t *testing.T) {
 	_, err := startDebugServer(config.DebugConfig{Bind: "6060"})
 	if err == nil || !strings.Contains(err.Error(), "debug.bind") {
@@ -360,7 +489,7 @@ func TestPublicMuxStillServesAfterTheDebugListenerDies(t *testing.T) {
 		t.Fatal("startDebugServer returned no server for a non-empty bind")
 	}
 
-	public := httptest.NewServer(newPublicMux(func(http.ResponseWriter, *http.Request) {}, nil))
+	public := httptest.NewServer(newTestPublicMux())
 	t.Cleanup(public.Close)
 
 	// Close the debug server out from under its own Serve loop. Serve then

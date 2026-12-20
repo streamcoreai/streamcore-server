@@ -1,0 +1,36 @@
+name: floo.run_code
+description: "Run Python code in an isolated Floo sandbox and return what it prints. Use this when the user asks to compute, calculate, or check something by running code, rather than guessing. The code runs in a fresh sandbox with no access to this server or the user's files, and the sandbox is deleted afterwards."
+version: 1
+language: python
+entrypoint: main.py
+
+# Off unless an operator asks for it. It needs a Floo API key, and a
+# deployment that has not set one up must behave exactly as it did before this
+# plugin existed. Turn it on with:
+#
+#   [plugins.config."floo.run_code"]
+#   enabled = true
+#
+# and FLOO_KEY set in the server's environment. See README.md.
+enabled: false
+
+# Creating a sandbox and running a snippet takes seconds, not milliseconds.
+# This bounds one call; the code itself gets a shorter deadline in main.py.
+timeout_ms: 120000
+
+parameters:
+  type: object
+  properties:
+    code:
+      type: string
+      description: "The Python code to run. Print the answer: only what the code prints to stdout and stderr comes back."
+    timeout_seconds:
+      type: number
+      description: "How long the code may run, in seconds (default: 30, maximum: 90)."
+  required:
+    - code
+
+# Arbitrary code execution is confirmation-gated, like sending email: the
+# agent says what it is about to run and the user agrees first.
+confirmation_required: true
+thinking_sound: true
