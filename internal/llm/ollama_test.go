@@ -2,12 +2,20 @@ package llm
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestOllamaChatStreamsResponses(t *testing.T) {
@@ -147,5 +155,75 @@ func TestOllamaHTTPErrorIncludesServerMessage(t *testing.T) {
 	_, err = client.OneShot(context.Background(), "system", "hi")
 	if err == nil || !strings.Contains(err.Error(), "model not found") {
 		t.Fatalf("OneShot error = %v, want server message", err)
+	}
+}
+
+func TestOllamaAuthSignatureMatchesWireProtocol(t *testing.T) {
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	keyBlock, err := ssh.MarshalPrivateKey(privateKey, "")
+	if err != nil {
+		t.Fatalf("MarshalPrivateKey: %v", err)
+	}
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".ollama"), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ollama", "id_ed25519"), pem.EncodeToMemory(keyBlock), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("OLLAMA_AUTH", "true")
+
+	authSeen := make(chan string, 1)
+	tsSeen := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authSeen <- r.Header.Get("Authorization")
+		tsSeen <- r.URL.Query().Get("ts")
+		fmt.Fprintln(w, `{"message":{"role":"assistant","content":"ok"},"done":true}`)
+	}))
+	defer srv.Close()
+
+	client, err := NewOllamaClient(srv.URL, "test-model", "system")
+	if err != nil {
+		t.Fatalf("NewOllamaClient: %v", err)
+	}
+	if _, err := client.OneShot(context.Background(), "system", "hi"); err != nil {
+		t.Fatalf("OneShot: %v", err)
+	}
+
+	authorization := <-authSeen
+	timestamp := <-tsSeen
+	if timestamp == "" {
+		t.Fatal("ts query parameter missing")
+	}
+	parts := strings.Split(authorization, ":")
+	if len(parts) != 2 {
+		t.Fatalf("authorization = %q, want public-key:signature", authorization)
+	}
+	publicKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte("ssh-ed25519 " + parts[0]))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey: %v", err)
+	}
+	signatureBlob, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	signature := &ssh.Signature{Format: publicKey.Type(), Blob: signatureBlob}
+	challenge := "POST,/api/chat?ts=" + timestamp
+	if err := publicKey.Verify([]byte(challenge), signature); err != nil {
+		t.Fatalf("signature does not verify for %q: %v", challenge, err)
+	}
+}
+
+func TestOllamaBareCloudHostDefaultsToHTTPS(t *testing.T) {
+	client, err := newOllamaAPIClient("ollama.com")
+	if err != nil {
+		t.Fatalf("newOllamaAPIClient: %v", err)
+	}
+	if client.base.Scheme != "https" {
+		t.Errorf("scheme = %q, want https", client.base.Scheme)
 	}
 }

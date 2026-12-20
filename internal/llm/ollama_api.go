@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const defaultOllamaBaseURL = "http://localhost:11434"
@@ -83,7 +90,11 @@ func newOllamaAPIClient(baseURL string) (*ollamaAPIClient, error) {
 		}
 	}
 	if !strings.Contains(baseURL, "://") {
-		baseURL = "http://" + baseURL
+		scheme := "http"
+		if baseURL == "ollama.com" {
+			scheme = "https"
+		}
+		baseURL = scheme + "://" + baseURL
 	}
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -95,18 +106,70 @@ func newOllamaAPIClient(baseURL string) (*ollamaAPIClient, error) {
 	return &ollamaAPIClient{base: parsed, http: http.DefaultClient}, nil
 }
 
+func ollamaUseAuth() bool {
+	value := os.Getenv("OLLAMA_AUTH")
+	if value == "" {
+		return false
+	}
+	enabled, err := strconv.ParseBool(value)
+	return err != nil || enabled
+}
+
+func signOllamaChallenge(challenge string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	privateKeyFile, err := os.ReadFile(filepath.Join(home, ".ollama", "id_ed25519"))
+	if err != nil {
+		return "", err
+	}
+	privateKey, err := ssh.ParsePrivateKey(privateKeyFile)
+	if err != nil {
+		return "", err
+	}
+
+	publicKey := ssh.MarshalAuthorizedKey(privateKey.PublicKey())
+	parts := bytes.Split(publicKey, []byte(" "))
+	if len(parts) < 2 {
+		return "", errors.New("malformed Ollama public key")
+	}
+	signature, err := privateKey.Sign(rand.Reader, []byte(challenge))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%s", bytes.TrimSpace(parts[1]), base64.StdEncoding.EncodeToString(signature.Blob)), nil
+}
+
 func (c *ollamaAPIClient) chat(ctx context.Context, req *ollamaChatRequest, fn func(ollamaChatResponse) error) error {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encode ollama chat request: %w", err)
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base.JoinPath("api", "chat").String(), bytes.NewReader(body))
+	requestPath := "/api/chat"
+	requestURL := c.base.JoinPath(requestPath)
+	var token string
+	if ollamaUseAuth() || c.base.Hostname() == "ollama.com" {
+		now := strconv.FormatInt(time.Now().Unix(), 10)
+		token, err = signOllamaChallenge(fmt.Sprintf("%s,%s?ts=%s", http.MethodPost, requestPath, now))
+		if err != nil {
+			return fmt.Errorf("sign ollama chat request: %w", err)
+		}
+		query := requestURL.Query()
+		query.Set("ts", now)
+		requestURL.RawQuery = query.Encode()
+	}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create ollama chat request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/x-ndjson")
+	if token != "" {
+		request.Header.Set("Authorization", token)
+	}
 
 	response, err := c.http.Do(request)
 	if err != nil {
