@@ -40,12 +40,12 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # The action checks out the repo and installs Go itself
-      # (repo-checkout defaults to true), so it is the only step needed. The Go
-      # version comes from go.mod, matching ci.yml's go-version-file convention.
+      # The action checks out the repo, installs Go and installs the latest
+      # govulncheck, so it deliberately uses its stable-Go default rather than
+      # the project's minimum toolchain in go.mod. The scan still uses go.mod's
+      # dependency graph; unlike ci.yml, this job does not compile the project.
       - name: Run govulncheck
         uses: golang/govulncheck-action@v1
         with:
-          go-version-file: go.mod
           cache-dependency-path: go.sum
           go-package: ./...
