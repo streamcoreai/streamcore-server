@@ -61,7 +61,7 @@ jobs:
       # action runs golangci-lint v2, which is the first release line that
       # understands the Go version in go.mod.
       - name: Lint
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@v9
         with:
           version: latest
 
