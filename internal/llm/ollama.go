@@ -3,57 +3,41 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"log"
-	"net/url"
 	"strings"
 	"sync"
-
-	"github.com/ollama/ollama/api"
 )
 
 type ollamaClient struct {
-	client       *api.Client
+	client       *ollamaAPIClient
 	model        string
 	systemPrompt string
 	mu           sync.Mutex
-	history      []api.Message
-	tools        []api.Tool
+	history      []ollamaMessage
+	tools        []ollamaTool
 	toolNameMap  map[string]string // sanitized name → original name
 	toolHandler  func(ctx context.Context, call ToolCall) (string, error)
 }
 
 func NewOllamaClient(baseURL, model, systemPrompt string) (Client, error) {
 	if baseURL == "" {
-		baseURL = "http://localhost:11434"
+		baseURL = defaultOllamaBaseURL
 	}
 	if model == "" {
 		model = "llama3.2"
 	}
 
-	// Create client with custom base URL if provided
-	var client *api.Client
-	var err error
-	if baseURL != "" && baseURL != "http://localhost:11434" {
-		parsedURL, err := url.Parse(baseURL)
-		if err != nil {
-			return nil, fmt.Errorf("parse ollama base URL: %w", err)
-		}
-		client = api.NewClient(parsedURL, nil)
-	} else {
-		client, err = api.ClientFromEnvironment()
-		if err != nil {
-			return nil, fmt.Errorf("create ollama client: %w", err)
-		}
+	client, err := newOllamaAPIClient(baseURL)
+	if err != nil {
+		return nil, err
 	}
 
 	return &ollamaClient{
 		client:       client,
 		model:        model,
 		systemPrompt: systemPrompt,
-		history: []api.Message{
+		history: []ollamaMessage{
 			{Role: "system", Content: systemPrompt},
 		},
 	}, nil
@@ -63,7 +47,7 @@ func (c *ollamaClient) SetTools(tools []ToolDefinition) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.tools = make([]api.Tool, 0, len(tools))
+	c.tools = make([]ollamaTool, 0, len(tools))
 	c.toolNameMap = make(map[string]string, len(tools))
 	for _, t := range tools {
 		var params map[string]any
@@ -74,21 +58,16 @@ func (c *ollamaClient) SetTools(tools []ToolDefinition) {
 			params = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
 
-		// Unmarshal into ToolFunctionParameters
-		var tfp api.ToolFunctionParameters
-		paramsJSON, _ := json.Marshal(params)
-		json.Unmarshal(paramsJSON, &tfp)
-
 		// Sanitize tool names — dots confuse model tool-call templates.
 		sanitized := sanitizeToolName(t.Name)
 		c.toolNameMap[sanitized] = t.Name
 
-		c.tools = append(c.tools, api.Tool{
+		c.tools = append(c.tools, ollamaTool{
 			Type: "function",
-			Function: api.ToolFunction{
+			Function: ollamaToolFunction{
 				Name:        sanitized,
 				Description: t.Description,
-				Parameters:  tfp,
+				Parameters:  params,
 			},
 		})
 	}
@@ -119,7 +98,7 @@ func (c *ollamaClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 	// Prompt, not Text — see the openai client.
 	userText := turn.Prompt
 	c.mu.Lock()
-	c.history = append(c.history, api.Message{
+	c.history = append(c.history, ollamaMessage{
 		Role:    "user",
 		Content: userText,
 	})
@@ -161,7 +140,7 @@ func (c *ollamaClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 			log.Printf("[llm] tool result: %s", truncate(output, 100))
 
 			c.mu.Lock()
-			c.history = append(c.history, api.Message{
+			c.history = append(c.history, ollamaMessage{
 				Role:    "tool",
 				Content: output,
 			})
@@ -172,7 +151,7 @@ func (c *ollamaClient) Chat(ctx context.Context, turn Turn, onChunk func(string)
 
 func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string), onSentence func(string)) (string, []ToolCall, error) {
 	c.mu.Lock()
-	messages := make([]api.Message, len(c.history))
+	messages := make([]ollamaMessage, len(c.history))
 	copy(messages, c.history)
 	tools := c.tools
 	c.mu.Unlock()
@@ -180,7 +159,7 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 	// Disable streaming when tools are present — some Ollama models
 	// (e.g. gemma4) don't reliably return tool calls in streaming mode.
 	streaming := len(tools) == 0
-	req := &api.ChatRequest{
+	req := &ollamaChatRequest{
 		Model:    c.model,
 		Messages: messages,
 		Stream:   func(b bool) *bool { return &b }(streaming),
@@ -193,7 +172,7 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 	var sentenceBuf strings.Builder
 	var toolCalls []ToolCall
 
-	err := c.client.Chat(ctx, req, func(resp api.ChatResponse) error {
+	err := c.client.chat(ctx, req, func(resp ollamaChatResponse) error {
 		// Handle tool calls
 		if len(resp.Message.ToolCalls) > 0 {
 			for _, tc := range resp.Message.ToolCalls {
@@ -240,7 +219,7 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 		return nil
 	})
 
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil {
 		return fullResponse.String(), nil, fmt.Errorf("ollama chat: %w", err)
 	}
 
@@ -254,14 +233,14 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 
 	// Handle tool calls
 	if len(toolCalls) > 0 {
-		assistantMsg := api.Message{
+		assistantMsg := ollamaMessage{
 			Role: "assistant",
 		}
 		for _, tc := range toolCalls {
-			var tcfa api.ToolCallFunctionArguments
+			var tcfa ollamaToolCallFunctionArguments
 			json.Unmarshal(tc.Arguments, &tcfa)
-			assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, api.ToolCall{
-				Function: api.ToolCallFunction{
+			assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, ollamaToolCall{
+				Function: ollamaToolCallFunction{
 					Name:      tc.Name,
 					Arguments: tcfa,
 				},
@@ -277,12 +256,12 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 
 	// Text response — add to history
 	c.mu.Lock()
-	c.history = append(c.history, api.Message{
+	c.history = append(c.history, ollamaMessage{
 		Role:    "assistant",
 		Content: fullResponse.String(),
 	})
 	if len(c.history) > 31 {
-		kept := []api.Message{c.history[0]}
+		kept := []ollamaMessage{c.history[0]}
 		kept = append(kept, c.history[len(c.history)-30:]...)
 		c.history = kept
 	}
@@ -295,15 +274,15 @@ func (c *ollamaClient) streamCompletion(ctx context.Context, onChunk func(string
 func (c *ollamaClient) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.history = []api.Message{
+	c.history = []ollamaMessage{
 		{Role: "system", Content: c.systemPrompt},
 	}
 }
 func (c *ollamaClient) OneShot(ctx context.Context, system, user string) (string, error) {
 	stream := false
-	req := &api.ChatRequest{
+	req := &ollamaChatRequest{
 		Model: c.model,
-		Messages: []api.Message{
+		Messages: []ollamaMessage{
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},
 		},
@@ -312,10 +291,10 @@ func (c *ollamaClient) OneShot(ctx context.Context, system, user string) (string
 		// otherwise emit a long hidden reasoning preamble before any answer,
 		// which blows past the call deadline ("context deadline exceeded") and
 		// wastes tokens for a focused transform. Ignored by non-thinking models.
-		Think: &api.ThinkValue{Value: false},
+		Think: false,
 	}
 	var out strings.Builder
-	err := c.client.Chat(ctx, req, func(resp api.ChatResponse) error {
+	err := c.client.chat(ctx, req, func(resp ollamaChatResponse) error {
 		out.WriteString(resp.Message.Content)
 		return nil
 	})
@@ -331,7 +310,7 @@ func (c *ollamaClient) NoteAssistant(text string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.history = append(c.history, api.Message{Role: "assistant", Content: text})
+	c.history = append(c.history, ollamaMessage{Role: "assistant", Content: text})
 }
 
 func (c *ollamaClient) DropUnheardReply(reply string) bool {

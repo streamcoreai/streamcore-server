@@ -1,0 +1,47 @@
+version: 2
+
+project_name: streamcore-server
+
+builds:
+  - id: streamcore-server
+    binary: streamcore-server
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{ .Tag }} -X main.commit={{ .Commit }} -X main.date={{ .Date }}
+
+archives:
+  - id: streamcore-server
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - README.md
+      - LICENSE
+      - config.toml.example
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^chore:'
+
+release:
+  github:
+    owner: streamcoreai
+    name: streamcore-server
+  name_template: 'streamcore-server {{ .Tag }}'
+  header: '{{ .Env.RELEASE_SUMMARY }}'
