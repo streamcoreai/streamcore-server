@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "dependencies": {
     "@streamcore/plugin": "^0.2.0",
-    "googleapis": "^144.0.0"
+    "googleapis": "^191.0.0"
   },
   "devDependencies": {
     "@types/node": "^25.6.0"
