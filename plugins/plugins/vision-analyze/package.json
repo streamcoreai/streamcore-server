@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "dependencies": {
     "@streamcore/plugin": "^0.2.0",
-    "openai": "^4.73.0"
+    "openai": "^7.82.1"
   }
 }
