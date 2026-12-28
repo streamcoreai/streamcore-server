@@ -67,3 +67,9 @@ jobs:
 
       - name: Test
         run: go test -race ./...
+
+      # A module of its own, so ./... above does not reach it. -short leaves
+      # out the test that makes real calls, whose timing needs a quiet machine.
+      - name: Load test harness
+        working-directory: loadtest
+        run: go vet ./... && go test -race -short ./...

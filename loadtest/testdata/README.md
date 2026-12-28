@@ -1,0 +1,1 @@
+`speech.wav` is five seconds of a LibriVox reading of the Gettysburg Address, from the [150th anniversary collection](https://archive.org/details/gettysburgaddress_150anniv_1311_librivox) (`gettysburgaddress_lincoln_dj.mp3`, 7.98 s to 13.08 s), converted to 48 kHz mono. The recording is in the public domain.
