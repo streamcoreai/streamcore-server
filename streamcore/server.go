@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/streamcoreai/streamcore-server/internal/config"
+	"github.com/streamcoreai/streamcore-server/internal/metrics"
 	"github.com/streamcoreai/streamcore-server/internal/peer"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
 	"github.com/streamcoreai/streamcore-server/internal/rag"
@@ -34,6 +35,7 @@ type Server struct {
 	plugins  *plugin.Manager
 	turn     io.Closer
 	debug    *http.Server
+	metrics  *http.Server
 	http     *http.Server
 	events   *eventSender
 }
@@ -101,11 +103,15 @@ func New(cfg *Config, opts Options) (*Server, error) {
 
 	s.sessions = session.NewManager(cfg, s.plugins, ragClient)
 	s.sessions.SetHooks(hooks)
+	if err := s.startMetrics(cfg.Metrics.Bind); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("metrics server: %w", err)
+	}
 
 	whipHandler := signaling.NewWHIPHandler(s.sessions)
 	if cfg.Server.JWTSecret != "" {
 		log.Println("JWT authentication enabled for /whip")
-		whipHandler = jwtMiddleware(cfg.Server.JWTSecret, whipHandler)
+		whipHandler = jwtWithMetrics(cfg.Server.JWTSecret, whipHandler, s.sessions.Metrics)
 	}
 
 	var issueToken http.HandlerFunc
@@ -179,6 +185,10 @@ func (s *Server) Run(ctx context.Context) error {
 // call more than once.
 func (s *Server) Close() {
 	// First, and outside any graceful budget: see stopDebugServer.
+	if s.metrics != nil {
+		_ = s.metrics.Close()
+		s.metrics = nil
+	}
 	stopDebugServer(s.debug)
 	s.debug = nil
 
@@ -459,6 +469,10 @@ func grantFrom(token *jwt.Token) signaling.TokenGrant {
 // A "sub" claim is passed through to the handler as the caller identity, read
 // only after the signature checks out.
 func jwtMiddleware(secret string, next http.HandlerFunc) http.HandlerFunc {
+	return jwtWithMetrics(secret, next, metrics.Sink{})
+}
+
+func jwtWithMetrics(secret string, next http.HandlerFunc, sink metrics.Sink) http.HandlerFunc {
 	secretBytes := []byte(secret)
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Allow CORS preflight through without auth.
@@ -469,6 +483,9 @@ func jwtMiddleware(secret string, next http.HandlerFunc) http.HandlerFunc {
 
 		auth := r.Header.Get("Authorization")
 		if auth == "" || !strings.HasPrefix(auth, "Bearer ") {
+			if r.Method == http.MethodPost {
+				sink.WHIP("unauthorized")
+			}
 			http.Error(w, "missing or malformed Authorization header", http.StatusUnauthorized)
 			return
 		}
@@ -481,6 +498,9 @@ func jwtMiddleware(secret string, next http.HandlerFunc) http.HandlerFunc {
 			return secretBytes, nil
 		})
 		if err != nil {
+			if r.Method == http.MethodPost {
+				sink.WHIP("unauthorized")
+			}
 			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
 		}

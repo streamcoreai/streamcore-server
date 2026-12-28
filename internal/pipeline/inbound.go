@@ -139,7 +139,7 @@ func (p *Pipeline) runInbound() {
 
 	go func() { defer p.recoverPanic("runTurnBuffer"); p.runTurnBuffer() }()
 
-	sttClient, err := stt.NewClient(p.ctx, p.cfg, sttCallback)
+	sttClient, err := p.connectSTT(sttCallback)
 	if err != nil {
 		log.Printf("[inbound] STT start error: %v", err)
 		return
@@ -346,6 +346,13 @@ var sttReconnectBackoff = []time.Duration{
 	250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second,
 }
 
+func (p *Pipeline) connectSTT(onResult func(stt.TranscriptResult)) (stt.Client, error) {
+	done := p.Metrics.Request("stt", p.cfg.STT.Provider)
+	client, err := stt.NewClient(p.ctx, p.cfg, onResult)
+	done(err)
+	return client, err
+}
+
 // reconnectSTT opens a fresh STT connection after the current one failed,
 // or returns nil when the call ends or every attempt fails. Audio queues in
 // inPCMCh meanwhile and goes to the new connection.
@@ -356,7 +363,7 @@ func (p *Pipeline) reconnectSTT(onResult func(stt.TranscriptResult)) stt.Client 
 			return nil
 		case <-time.After(wait):
 		}
-		c, err := stt.NewClient(p.ctx, p.cfg, onResult)
+		c, err := p.connectSTT(onResult)
 		if err == nil {
 			log.Printf("[inbound] STT reconnected (attempt %d)", i+1)
 			return c

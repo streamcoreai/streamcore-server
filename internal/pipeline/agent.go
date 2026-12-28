@@ -54,6 +54,7 @@ func (p *Pipeline) runAgent() {
 			if txt, _ := p.lastAgentText.Load().(string); txt != "" {
 				p.interruptedText.Store(txt)
 			}
+			p.Metrics.BargeIn()
 			log.Println("[agent] interrupted (barge-in)")
 			p.supersedeResponse()
 		}
@@ -144,8 +145,11 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 			timing.EndpointMs = turnStart.Sub(speechEnd).Milliseconds()
 		}
 	}
-	if p.cfg.Pipeline.Debug && timing.EndpointMs > 0 {
-		p.sendEvent(timingMsg{Type: "timing", Stage: "stt", Ms: timing.EndpointMs})
+	if timing.EndpointMs > 0 {
+		p.Metrics.Turn("endpoint", timing.EndpointMs)
+		if p.cfg.Pipeline.Debug {
+			p.sendEvent(timingMsg{Type: "timing", Stage: "stt", Ms: timing.EndpointMs})
+		}
 	}
 	if p.ragClient == nil {
 		timing.RAGSkipped, timing.RAGSkipReason = true, "off"
@@ -229,11 +233,13 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 	llmFirstToken := true
 	firstSentence := true
 	var shown tts.VoiceTagFilter
+	done := p.Metrics.Request("llm", p.cfg.LLM.Provider)
 	_, err := p.llmClient.Chat(respCtx, turn,
 		func(chunk string) {
 			if llmFirstToken && !turnStart.IsZero() {
 				llmFirstToken = false
 				timing.LLMTTFTMs = time.Since(turnStart).Milliseconds()
+				p.Metrics.Turn("llm_first_token", timing.LLMTTFTMs)
 				if p.cfg.Pipeline.Debug {
 					p.sendEvent(timingMsg{
 						Type:  "timing",
@@ -270,6 +276,7 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 			}
 		},
 	)
+	done(err)
 	close(sentences)
 	if text := shown.Flush(); text != "" {
 		p.sendEvent(responseMsg{Type: "response", Text: text})
@@ -308,13 +315,45 @@ func (p *Pipeline) respond(gen uint64, userText string, turnStart, speechEnd tim
 	}
 }
 
+func (p *Pipeline) streamSentence(ctx context.Context, clean string, controls tts.VoiceControls, push func([]int16) bool) error {
+	var stream <-chan tts.StreamChunk
+	var err error
+	if cs, ok := p.ttsClient.(tts.ControllableStreamer); ok && !controls.IsZero() {
+		stream, err = cs.SynthesizeStreamWithControls(ctx, clean, controls)
+	} else {
+		stream, err = p.ttsClient.SynthesizeStream(ctx, clean)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("[agent] TTS stream error: %v", err)
+		}
+		return err
+	}
+
+	for chunk := range stream {
+		if chunk.Err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[agent] TTS error: %v", chunk.Err)
+			}
+			return chunk.Err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !push(audio.Linear16BytesToPCM(chunk.PCM)) {
+			return ctx.Err()
+		}
+	}
+
+	return ctx.Err()
+}
+
 // synthesizeSentences reads sentences from the channel, calls TTS for each,
 // and pushes the resulting PCM frames into outPCMCh for the sender goroutine.
 // It returns when the first frame was queued (zero if none was) and how long
 // the quiet gate held the first sentence. endpointMs is the STT endpointing
 // time before turnStart, 0 when it was not measured.
 func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan string, turnStart time.Time, endpointMs int64) (firstFrameAt time.Time, quietWait time.Duration) {
-	emittedTTSTiming := false
 	emittedSpeaking := false
 	gated := turnStart.IsZero() // the greeting answers no one
 
@@ -340,19 +379,21 @@ func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan str
 		case p.outPCMCh <- frame:
 			if firstFrameAt.IsZero() {
 				firstFrameAt = time.Now()
-			}
-			if !emittedTTSTiming && p.cfg.Pipeline.Debug && !turnStart.IsZero() {
-				emittedTTSTiming = true
-				ttfb := time.Since(turnStart).Milliseconds()
-				p.sendEvent(timingMsg{
-					Type:  "timing",
-					Stage: "tts_first_byte",
-					Ms:    ttfb,
-				})
-				// Without the endpointing time this would only repeat
-				// tts_first_byte under a name that promises more.
-				if endpointMs > 0 {
-					p.sendEvent(timingMsg{Type: "timing", Stage: "total", Ms: endpointMs + ttfb})
+				if !turnStart.IsZero() {
+					ttfb := firstFrameAt.Sub(turnStart).Milliseconds()
+					p.Metrics.Turn("tts_first_audio", ttfb)
+					if p.cfg.Pipeline.Debug {
+						p.sendEvent(timingMsg{
+							Type:  "timing",
+							Stage: "tts_first_byte",
+							Ms:    ttfb,
+						})
+						// Without the endpointing time this would only repeat
+						// tts_first_byte under a name that promises more.
+						if endpointMs > 0 {
+							p.sendEvent(timingMsg{Type: "timing", Stage: "total", Ms: endpointMs + ttfb})
+						}
+					}
 				}
 			}
 			// Send "speaking" state when the first audio frame is actually
@@ -391,20 +432,6 @@ func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan str
 
 		// Stream so audio starts playing as soon as the first PCM chunk
 		// arrives, instead of waiting for the whole sentence to synthesize.
-		var stream <-chan tts.StreamChunk
-		var err error
-		if cs, ok := p.ttsClient.(tts.ControllableStreamer); ok && !controls.IsZero() {
-			stream, err = cs.SynthesizeStreamWithControls(ctx, clean, controls)
-		} else {
-			stream, err = p.ttsClient.SynthesizeStream(ctx, clean)
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("[agent] TTS stream error: %v", err)
-			}
-			return
-		}
-
 		// Emit complete frames only; the partial tail waits for the next
 		// chunk, or is flushed once every sentence is done.
 		push := func(pcm []int16) bool {
@@ -429,19 +456,11 @@ func (p *Pipeline) synthesizeSentences(ctx context.Context, sentences <-chan str
 		}
 
 		lead := newLeadTrim(!talkspurtSent)
-		for chunk := range stream {
-			if chunk.Err != nil {
-				if ctx.Err() == nil {
-					log.Printf("[agent] TTS error: %v", chunk.Err)
-				}
-				return
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			if !push(lead.feed(audio.Linear16BytesToPCM(chunk.PCM))) {
-				return
-			}
+		done := p.Metrics.Request("tts", p.cfg.TTS.Provider)
+		err := p.streamSentence(ctx, clean, controls, func(pcm []int16) bool { return push(lead.feed(pcm)) })
+		done(err)
+		if err != nil {
+			return
 		}
 		if !push(lead.flush()) {
 			return

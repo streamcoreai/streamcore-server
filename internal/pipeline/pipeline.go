@@ -13,6 +13,7 @@ import (
 	"github.com/streamcoreai/streamcore-server/internal/audio"
 	"github.com/streamcoreai/streamcore-server/internal/config"
 	"github.com/streamcoreai/streamcore-server/internal/llm"
+	"github.com/streamcoreai/streamcore-server/internal/metrics"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
 	"github.com/streamcoreai/streamcore-server/internal/rag"
 	"github.com/streamcoreai/streamcore-server/internal/realtime"
@@ -35,9 +36,11 @@ const (
 //	runAgent    — transcriptCh → LLM → TTS → outPCMCh
 //	runSender   — outPCMCh → Opus encode → RTP write
 type Pipeline struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	cfg    *config.Config
+	Metrics metrics.Sink
+	OnPanic func()
+	ctx     context.Context
+	cancel  context.CancelFunc
+	cfg     *config.Config
 
 	// Audio codec
 	decoder *audio.OpusDecoder
@@ -427,6 +430,9 @@ func New(
 // process — and every other live call — with it.
 func (p *Pipeline) recoverPanic(name string) {
 	if r := recover(); r != nil {
+		if p.OnPanic != nil {
+			p.OnPanic()
+		}
 		log.Printf("[pipeline] panic in %s: %v\n%s", name, r, debug.Stack())
 		p.cancel()
 	}

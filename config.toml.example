@@ -16,6 +16,9 @@ events_url = ""         # Receives a POST when a session starts and when it ends
 api_key = ""            # Sent to both URLs as "Authorization: Bearer <key>".
 timeout_ms = 3000       # Per request. A session_url that does not answer in time refuses the caller.
 
+[metrics]
+bind = "127.0.0.1:9090" # Private Prometheus listener. Empty disables it.
+
 [debug]
 bind = ""                       # pprof listener. Empty disables it; use 127.0.0.1:6060 and an SSH tunnel in production.
 allow_public = false            # Required acknowledgement when bind is not loopback. Public pprof endpoints expose process data and can consume CPU.

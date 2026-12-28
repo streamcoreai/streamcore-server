@@ -18,6 +18,9 @@ import (
 // model that replaces all three roles at once; [stt], [llm], and [tts] are
 // then unused.
 type Config struct {
+	Metrics struct {
+		Bind string `toml:"bind"`
+	} `toml:"metrics"`
 	Server     ServerConfig     `toml:"server"`
 	Debug      DebugConfig      `toml:"debug"`
 	Hooks      HooksConfig      `toml:"hooks"`

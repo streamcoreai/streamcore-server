@@ -122,7 +122,7 @@ Listed so the table above stays honest — unticked items are real gaps today, n
 - [x] **Metered sessions** — `server.max_session_ms` ends a session a fixed time after it opens, and `POST /token` can issue tokens with their own limit or good for one session only. See [Protocol](./docs/protocol.md#metered-sessions)
 - [x] **Session hooks and embedding** — a prompt, voice, plugin set and time limit per call, start and end events for metering, and the server importable as a Go package. See [Session hooks](docs/session-hooks.md)
 - [x] **Env-var secrets** — every API key and secret can come from the environment (`OPENAI_API_KEY`, `STREAMCORE_JWT_SECRET`, …) instead of `config.toml`. See [Configuration](./docs/configuration.md#secrets-from-environment-variables)
-- [ ] **Metrics export** — `/health` and timing events exist, no Prometheus/OpenTelemetry
+- [x] **Metrics export** — [Prometheus metrics](./docs/configuration.md) on a separate listener with a Grafana dashboard
 - [ ] **Structured logging** — `log.Printf` text today, no JSON logs carrying `session_id`
 - [ ] **Versioned releases** — a Docker image ships to GHCR on each GitHub release, but no version in the binary and no tagged standalone binaries yet
 - [ ] **Horizontal scaling** — sessions live in process memory, so the server is single-node; reconnection and resume need sticky routing or an external store to work behind a load balancer
