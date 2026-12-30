@@ -8,6 +8,7 @@
 package procstat
 
 import (
+	"context"
 	"math"
 	"runtime"
 	"sync/atomic"
@@ -28,18 +29,24 @@ type Sampler struct {
 // New returns a Sampler with a background goroutine that updates the
 // current CPU percentage every defaultInterval. The goroutine is intended
 // to live for the life of the process — there is no Stop().
-func New() *Sampler {
+func New(ctx context.Context) *Sampler {
 	s := &Sampler{cores: max(1, runtime.NumCPU())}
-	go s.run(defaultInterval)
+	go s.run(ctx, defaultInterval)
 	return s
 }
 
-func (s *Sampler) run(interval time.Duration) {
+func (s *Sampler) run(ctx context.Context, interval time.Duration) {
 	last, ok := readCPU()
 	lastAt := time.Now()
 	t := time.NewTicker(interval)
 	defer t.Stop()
-	for now := range t.C {
+	for {
+		var now time.Time
+		select {
+		case <-ctx.Done():
+			return
+		case now = <-t.C:
+		}
 		cur, curOK := readCPU()
 		if ok && curOK {
 			elapsed := now.Sub(lastAt)

@@ -132,11 +132,21 @@ func (m *Manager) Started(s *Session, req Request) {
 // ended reports a session that has been closed. Call it without m.mu held.
 func (m *Manager) ended(s *Session, reason string, at time.Time) {
 	info, ok := s.markEnded()
-	if !ok || m.hooks.OnEnd == nil {
+	if !ok {
 		return
 	}
 	if at.Before(info.Started) {
 		at = info.Started
+	}
+	outcome := "ended"
+	if s.panicked.Load() {
+		outcome = "panicked"
+	} else if reason == EndIdle {
+		outcome = "reaped"
+	}
+	m.Metrics.Session(outcome, at.Sub(info.Started))
+	if m.hooks.OnEnd == nil {
+		return
 	}
 	defer recoverHook("OnEnd", s.ID)
 	m.hooks.OnEnd(info, Stats{Ended: at, Duration: at.Sub(info.Started), Reason: reason})

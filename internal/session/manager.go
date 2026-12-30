@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/streamcoreai/streamcore-server/internal/config"
+	"github.com/streamcoreai/streamcore-server/internal/metrics"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
 	"github.com/streamcoreai/streamcore-server/internal/rag"
 )
@@ -28,6 +29,7 @@ const timedOutMemory = 5 * time.Minute
 const reapIntervalCap = 10 * time.Second
 
 type Manager struct {
+	Metrics   metrics.Sink
 	cfg       *config.Config
 	pluginMgr *plugin.Manager
 	ragClient rag.Client
@@ -211,6 +213,7 @@ func (m *Manager) GetOrCreateWith(sessionID string, setup *Setup) *Session {
 	}
 
 	s := NewSession(sessionID, m.cfg, m.pluginMgr, m.ragClient)
+	s.metrics = m.Metrics
 	s.apply(setup, m.cfg, m.pluginMgr)
 	m.sessions[sessionID] = s
 	log.Printf("[manager] created session %s", sessionID)

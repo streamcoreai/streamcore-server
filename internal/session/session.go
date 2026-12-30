@@ -8,10 +8,12 @@ import (
 	"log"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/streamcoreai/streamcore-server/internal/config"
+	"github.com/streamcoreai/streamcore-server/internal/metrics"
 	"github.com/streamcoreai/streamcore-server/internal/peer"
 	"github.com/streamcoreai/streamcore-server/internal/pipeline"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
@@ -19,8 +21,10 @@ import (
 )
 
 type Session struct {
-	ID  string
-	cfg *config.Config
+	metrics  metrics.Sink
+	panicked atomic.Bool
+	ID       string
+	cfg      *config.Config
 	// plugins is the plugin system as this session sees it: the manager
 	// itself, or a view of it narrowed by the session's setup. Nil when the
 	// server has no plugin manager.
@@ -169,6 +173,7 @@ func (s *Session) AddPeer(peerID string, opts PeerOptions) (*peer.Peer, error) {
 		// exit path so a panicked call is reaped like any other ended one.
 		defer func() {
 			if r := recover(); r != nil {
+				s.panicked.Store(true)
 				log.Printf("[session:%s] panic in peer goroutine: %v\n%s", s.ID, r, debug.Stack())
 			}
 			p.Close()
@@ -203,6 +208,8 @@ func (s *Session) AddPeer(peerID string, opts PeerOptions) (*peer.Peer, error) {
 		}
 
 		// Start blocks until the pipeline context is cancelled.
+		pl.Metrics = s.metrics
+		pl.OnPanic = func() { s.panicked.Store(true) }
 		pl.Start()
 	}()
 

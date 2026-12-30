@@ -88,6 +88,7 @@ func NewWHIPHandler(sm *session.Manager) http.HandlerFunc {
 			if ok, retryAfter := limiter.Allow(clientIP(r)); !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 				log.Printf("[whip] rate limited %s", clientIP(r))
+				sm.Metrics.WHIP("rate_limited")
 				http.Error(w, "too many session requests", http.StatusTooManyRequests)
 				return
 			}
@@ -219,6 +220,7 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 			// reattach to a session that is already counted.
 			w.Header().Set("Retry-After", strconv.Itoa(atCapacityRetryAfterS))
 			log.Printf("[whip] refusing session for %s: server at capacity", clientIP(r))
+			sm.Metrics.WHIP("capped")
 			http.Error(w, "server is at session capacity", http.StatusServiceUnavailable)
 			return
 		}
@@ -272,6 +274,7 @@ func handleWHIPPost(w http.ResponseWriter, r *http.Request, sm *session.Manager)
 	if token := sm.IssueResumeToken(ses); token != "" {
 		w.Header().Set(resumeTokenHeader, token)
 	}
+	sm.Metrics.WHIP("ok")
 	w.WriteHeader(http.StatusCreated)
 	w.Write([]byte(answerSDP))
 }

@@ -196,6 +196,7 @@ func (p *Pipeline) realtimeHandlers() realtime.Handlers {
 			p.drainOutbound()
 			p.realtimeSpeechStoppedAt.Store(0)
 			if wasSpeaking {
+				p.Metrics.BargeIn()
 				log.Println("[realtime] barge-in — dropping queued audio")
 			}
 			p.sendEvent(stateMsg{Type: "state", State: "listening"})

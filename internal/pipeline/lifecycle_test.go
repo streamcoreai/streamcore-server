@@ -11,6 +11,7 @@ import (
 	"github.com/streamcoreai/streamcore-server/internal/audio"
 	"github.com/streamcoreai/streamcore-server/internal/config"
 	"github.com/streamcoreai/streamcore-server/internal/llm"
+	"github.com/streamcoreai/streamcore-server/internal/metrics"
 	"github.com/streamcoreai/streamcore-server/internal/plugin"
 	"github.com/streamcoreai/streamcore-server/internal/tts"
 )
@@ -388,5 +389,54 @@ func TestLeadTrimLeavesOtherAudioAlone(t *testing.T) {
 	lt.feed(frames(4, 20))
 	if out := lt.flush(); len(out) != 4*audio.FrameSize {
 		t.Error("a short quiet sentence was dropped at the end of its stream")
+	}
+}
+
+type turnRecorder struct {
+	metrics.Recorder
+	stages chan string
+}
+
+func (r turnRecorder) Turn(stage string, ms int64) { r.stages <- stage }
+func (r turnRecorder) Provider(kind, provider, outcome string, duration time.Duration) {
+	r.stages <- kind + ":" + outcome
+}
+
+type audioTTS struct{ fakeTTS }
+
+func (audioTTS) SynthesizeStream(context.Context, string) (<-chan tts.StreamChunk, error) {
+	ch := make(chan tts.StreamChunk, 1)
+	ch <- tts.StreamChunk{PCM: make([]byte, 4*audio.FrameSize)}
+	close(ch)
+	return ch, nil
+}
+
+func TestTurnMetricsWithoutDebug(t *testing.T) {
+	p, cancel := newLifecyclePipeline(t, nil, nil)
+	defer cancel()
+	p.llmClient = fakeChatLLM{}
+	p.ttsClient = &audioTTS{}
+	stages := make(chan string, 10)
+	p.Metrics.Recorder = turnRecorder{stages: stages}
+	go func() {
+		for {
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.outPCMCh:
+			}
+		}
+	}()
+	start := time.Now()
+	p.respond(p.supersedeResponse(), "Where?", start, start.Add(-200*time.Millisecond))
+	close(stages)
+	counts := map[string]int{}
+	for stage := range stages {
+		counts[stage]++
+	}
+	for _, stage := range []string{"endpoint", "llm_first_token", "tts_first_audio", "llm:ok", "tts:ok"} {
+		if counts[stage] != 1 {
+			t.Errorf("%s recorded %d times", stage, counts[stage])
+		}
 	}
 }
