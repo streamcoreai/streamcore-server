@@ -112,7 +112,7 @@ jobs:
       # action attaches it to the release; on manual runs it still uploads as a
       # workflow artifact (both are the action's defaults).
       - name: Generate SBOM
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: ${{ env.DOCKER_IMAGE }}:${{ github.sha }}
           format: cyclonedx-json
